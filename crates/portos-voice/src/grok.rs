@@ -260,6 +260,7 @@ struct State {
     competing_speech: Option<Instant>,
     announced: HashSet<String>,
     response: Option<String>,
+    audio_item: Option<String>,
     phase: Phase,
     started: Option<Instant>,
     // Multiple event types can report the same call. Wait for successful
@@ -323,10 +324,14 @@ impl State {
     async fn finish(&mut self, response: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
         self.active = false;
         let started = self.started.take();
+        let audio_item = self.audio_item.take();
         let interrupted = self.phase == Phase::Interrupted;
         self.phase = Phase::Finished;
         if interrupted || matches!(response["status"].as_str(), Some("cancelled" | "canceled")) {
             self.calls.clear();
+            if !interrupted && audio_item.is_some() {
+                emit(events, Event::Clear).await?;
+            }
             return Ok(());
         }
         if response["status"] != "completed" {
@@ -357,6 +362,12 @@ impl State {
             }
             self.pending.insert(id.clone(), Origin(started));
             emit(events, Event::ToolCall { id, name, arguments, started }).await?;
+        }
+        // An audio delta or final transcript alone is insufficient to
+        // unlock a device. Any tools requested during the greeting must
+        // reach the host while it is still waiting for completion.
+        if let Some(item) = audio_item {
+            emit(events, Event::AudioCompleted { item }).await?;
         }
         Ok(())
     }
@@ -398,6 +409,9 @@ impl State {
                         return Ok(());
                     }
                 }
+                if self.audio_item.take().is_some() && self.phase != Phase::Interrupted {
+                    emit(events, Event::Clear).await?;
+                }
                 self.calls.clear();
                 self.phase = Phase::Playing;
                 let spoken = self.spoken.take();
@@ -431,7 +445,9 @@ impl State {
                 if pcm.is_empty() || !pcm.len().is_multiple_of(2) {
                     return Err(Error::Protocol);
                 }
-                Event::Audio { item: e["item_id"].as_str().map(str::to_owned), pcm }
+                let item = e["item_id"].as_str().map(str::to_owned);
+                self.audio_item.clone_from(&item);
+                Event::Audio { item, pcm }
             }
             "response.output_audio_transcript.delta" | "response.audio_transcript.delta" => {
                 Event::TranscriptDelta(e["delta"].as_str().ok_or(Error::Protocol)?.to_owned())

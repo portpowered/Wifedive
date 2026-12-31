@@ -259,3 +259,27 @@ async fn a_notification_cannot_authorize_work_and_duplicate_starts_cannot_undo_i
     assert_eq!(rx.try_recv().unwrap(), Event::Clear);
     assert!(rx.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn only_a_successful_response_finishes_its_audio_item() {
+    for (status, expected) in [("completed", Event::AudioCompleted { item: "intro".into() }), ("cancelled", Event::Clear)] {
+        let (tx, mut rx) = mpsc::channel(8);
+        let mut state = State::default();
+        for event in [
+            json!({"type":"response.created","response":{"id":"turn"}}),
+            json!({"type":"response.audio.delta","response_id":"turn","item_id":"intro","delta":"AQI="}),
+            json!({"type":"response.output_audio_transcript.done","response_id":"turn","item_id":"intro","transcript":"Hello"}),
+            json!({"type":"response.done","response":{"id":"older","status":"completed"}}),
+            json!({"type":"response.output_audio.delta","response_id":"turn","item_id":"intro","delta":"AwQ="}),
+            json!({"type":"response.done","response":{"id":"turn","status":status}}),
+            json!({"type":"response.done","response":{"id":"turn","status":"completed"}}),
+        ] {
+            state.handle(&event, &tx).await.unwrap();
+        }
+        assert!(matches!(rx.try_recv().unwrap(), Event::Audio { .. }));
+        assert!(matches!(rx.try_recv().unwrap(), Event::Transcript { assistant: true, .. }));
+        assert_eq!(rx.try_recv().unwrap(), Event::Audio { item: Some("intro".into()), pcm: vec![3, 4] });
+        assert_eq!(rx.try_recv().unwrap(), expected);
+        assert!(rx.try_recv().is_err());
+    }
+}

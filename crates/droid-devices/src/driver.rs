@@ -31,6 +31,10 @@ pub trait OpenDevice: Send + Sync {
     fn pictures(&self) -> u64;
     /// Whether the camera session has ended for good: its pictures cannot come back.
     fn over(&self) -> bool;
+    /// The host ended this attachment, even if packets are still arriving.
+    fn revoked(&self) -> bool {
+        self.over()
+    }
     /// Hands what the device hears to `sink` until the pump is dropped, also while its own speaker
     /// plays: the device cancels its echo itself. `None` when that cannot be done. Only the first call
     /// for an open device gets anything.
@@ -254,6 +258,10 @@ impl OpenDevice for PortOsRig {
 
     fn over(&self) -> bool {
         self.camera.over()
+    }
+
+    fn revoked(&self) -> bool {
+        self.camera.revoked()
     }
 
     fn hear(&self, sink: MicSink) -> Option<MicPump> {

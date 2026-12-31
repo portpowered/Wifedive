@@ -50,7 +50,12 @@ pub enum Event {
         item: Option<String>,
         pcm: Vec<u8>,
     },
-    /// User speech interrupted playback. Discard queued samples immediately.
+    /// The provider successfully finished the response containing this audio.
+    /// The host may still have samples waiting to play.
+    AudioCompleted {
+        item: String,
+    },
+    /// An interruption or cancellation stopped playback. Discard queued samples immediately.
     Clear,
     /// Local observation of the start of a spoken user turn. The same
     /// timestamp is carried by the turn's tool calls.

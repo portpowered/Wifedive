@@ -231,14 +231,18 @@ camera pictures or movement. Both Grok runtimes require negotiated RTC talkback.
 Before either Grok visit opens, the first final voice transcript must identify the droid as an
 "automated assistant" in a direct introduction. When a custom greeting lacks this opening, the
 runner adds it. The final transcript and all greeting audio must have the same nonempty item ID.
+The provider must report that the response containing that audio completed successfully. A
+cancelled greeting or a gap between audio chunks cannot open the microphone or enable work.
 The device speaker must take audible greeting frames and the RTC writer
 must drain them. This checks the local audio path. There is no remote playout acknowledgment.
 A viewer cannot stand in for the device speaker. No visitor microphone audio, viewer feed, task
 or device access is released to the call before this check. Failure ends the visit with
 `MODEL_REFUSED`. The same echo, silence and one-call limits apply, except for [movement](#grok-agent).
-The runner limits each shared RTC offer to the remaining run or visit lifetime,
-whichever ends first. It uses the session expiry in `RUN_CONFIG`, skips Pocket TTS
-and ChatGPT, and never resumes the visitor's conversation. A dropped connection ends the run. The `--loopback` test mode rejects
+The entire visit, including each shared RTC offer, is bounded by the earlier of `RUN_EXPIRES_AT`
+and the session expiry in `RUN_CONFIG`. If Port OS ends the shared attachment, the runner stops
+the task and ends the visit even if video packets keep arriving. An RTC provider without a
+subscriber hold must enforce the time limit itself. The visit skips Pocket TTS
+and ChatGPT and never resumes the visitor's conversation. A dropped connection ends the run. The `--loopback` test mode rejects
 Grok to keep tests offline.
 
 Both Grok modes use the following settings. The default `GROK_AUTH=api_key` reads only

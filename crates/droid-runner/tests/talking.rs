@@ -334,6 +334,7 @@ mod audio_only {
         events.blocking_send(Event::Ready).unwrap();
         events.blocking_send(Event::Audio { item: Some("intro".into()), pcm: 900i16.to_le_bytes().repeat(3200) }).unwrap();
         events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
+        events.blocking_send(Event::AudioCompleted { item: "intro".into() }).unwrap();
         rig.ready();
         until("the greeting on the device", || loudest(rig) >= 500);
     }

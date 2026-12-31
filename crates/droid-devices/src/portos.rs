@@ -82,7 +82,8 @@ pub trait Messenger: Send + Sync {
 /// does not lose a shared camera.
 pub struct Held {
     cancel: HoldCancel,
-    thread: Option<JoinHandle<HoldEnd>>,
+    thread: Option<JoinHandle<()>>,
+    revoked: Arc<AtomicBool>,
 }
 
 impl Held {
@@ -93,11 +94,17 @@ impl Held {
     pub fn start(messenger: Arc<dyn Messenger>, request_id: String) -> Result<Held, RobotError> {
         let cancel = HoldCancel::new();
         let stop = cancel.clone();
+        let revoked = Arc::new(AtomicBool::new(false));
+        let signal = Arc::clone(&revoked);
         let thread = std::thread::Builder::new()
             .name("skydive-hold".into())
-            .spawn(move || hold_loop(messenger.as_ref(), &request_id, &stop))
+            .spawn(move || {
+                if hold_loop(messenger.as_ref(), &request_id, &stop).is_some() {
+                    signal.store(true, Ordering::Release);
+                }
+            })
             .map_err(|e| RobotError::Unavailable(format!("hold thread: {e}")))?;
-        Ok(Held { cancel, thread: Some(thread) })
+        Ok(Held { cancel, thread: Some(thread), revoked })
     }
 
     /// Whether the hold has ended: nothing keeps the session open any more.
@@ -116,32 +123,35 @@ impl Drop for Held {
     }
 }
 
-/// [`Held`]'s thread. Returns how the hold ended.
-fn hold_loop(messenger: &dyn Messenger, request_id: &str, cancel: &HoldCancel) -> HoldEnd {
+/// [`Held`]'s thread. A first 404 can also mean that a generic RTC
+/// provider has no subscriber hold. It must honor the signed media limit.
+/// Once a hold failed, a 404 on reacquisition ends access.
+fn hold_loop(messenger: &dyn Messenger, request_id: &str, cancel: &HoldCancel) -> Option<HoldEnd> {
     let mut failing_since: Option<Instant> = None;
     loop {
         match messenger.hold(request_id, cancel) {
+            Ok(HoldEnd::Gone) if failing_since.is_none() => return None,
             Ok(end) => {
                 match &end {
                     HoldEnd::Released(reason) => tracing::warn!(reason, "Port OS ended the shared camera session"),
                     HoldEnd::Gone => tracing::warn!("the shared camera session is gone"),
                     HoldEnd::Cancelled => {}
                 }
-                return end;
+                return Some(end);
             }
-            Err(e) if is_sign_in_error(&e) => {
+            Err(e) if is_sign_in_error(&e) || matches!(e, ControllerError::Refused { .. }) => {
                 tracing::warn!(error = %e, "the shared camera session cannot be held");
-                return HoldEnd::Gone;
+                return Some(HoldEnd::Gone);
             }
             Err(e) => {
                 let since = *failing_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= HOLD_RETRY_FOR {
                     tracing::warn!(error = %e, "the shared camera session could not be held again");
-                    return HoldEnd::Gone;
+                    return Some(HoldEnd::Gone);
                 }
                 tracing::debug!(error = %e, "holding the shared camera session again");
                 if wait_cancelled(cancel, HOLD_RETRY_EVERY) {
-                    return HoldEnd::Cancelled;
+                    return Some(HoldEnd::Cancelled);
                 }
             }
         }
@@ -940,6 +950,10 @@ impl PortOsCamera {
         self.held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(Held::ended)
     }
 
+    pub(crate) fn revoked(&self) -> bool {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|held| held.revoked.load(Ordering::Acquire))
+    }
+
     /// A single bounded step on cameras offering Port OS camera/step-ptz.
     pub fn step_ptz(&self, direction: &str) -> Result<(), RobotError> {
         self.step_receipt(direction).map(drop)
@@ -1550,13 +1564,17 @@ mod tests {
             Err(ControllerError::Http("reset".into())),
             Ok(HoldEnd::Released("SESSION_CLOSED".into())),
         ]));
-        assert_eq!(hold_loop(&script, "req", &HoldCancel::new()), HoldEnd::Released("SESSION_CLOSED".into()));
+        assert_eq!(hold_loop(&script, "req", &HoldCancel::new()), Some(HoldEnd::Released("SESSION_CLOSED".into())));
+        let unsupported = Holds(Mutex::new(vec![Ok(HoldEnd::Gone)]));
+        assert_eq!(hold_loop(&unsupported, "req", &HoldCancel::new()), None);
+        let lost = Holds(Mutex::new(vec![Err(ControllerError::Timeout), Ok(HoldEnd::Gone)]));
+        assert_eq!(hold_loop(&lost, "req", &HoldCancel::new()), Some(HoldEnd::Gone));
         let signed_out = Holds(Mutex::new(vec![Err(ControllerError::TokenExpired)]));
-        assert_eq!(hold_loop(&signed_out, "req", &HoldCancel::new()), HoldEnd::Gone, "no retry without a sign-in");
+        assert_eq!(hold_loop(&signed_out, "req", &HoldCancel::new()), Some(HoldEnd::Gone), "no retry without a sign-in");
         let cancel = HoldCancel::new();
         cancel.cancel();
         let failing = Holds(Mutex::new(vec![Err(ControllerError::Timeout)]));
-        assert_eq!(hold_loop(&failing, "req", &cancel), HoldEnd::Cancelled, "a cancelled hold is not retried");
+        assert_eq!(hold_loop(&failing, "req", &cancel), Some(HoldEnd::Cancelled), "a cancelled hold is not retried");
     }
 
     #[test]

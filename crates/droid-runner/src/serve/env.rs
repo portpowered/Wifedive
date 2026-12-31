@@ -345,6 +345,17 @@ impl RunEnv {
         })
     }
 
+    /// A direct voice visit cannot renew its access in another container.
+    /// Its relay or device credential can expire before the requested end.
+    #[must_use]
+    pub(super) fn visit_deadline(&self) -> OffsetDateTime {
+        if matches!(self.model_runtime.as_str(), GROK_AGENT | GROK_VOICE) {
+            self.session_expires_at.min(self.run_expires_at)
+        } else {
+            self.session_expires_at
+        }
+    }
+
     /// The values that must never be written to a log.
     #[must_use]
     pub fn secrets(&self) -> Vec<&str> {

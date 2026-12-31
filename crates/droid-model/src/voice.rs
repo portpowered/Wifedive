@@ -380,17 +380,22 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
     enqueue(&session.input, Input::Text { text: greeting.prompt(), requested: None })?;
     let mut playback = Playback::default();
     let mut audible = false;
+    let mut completed = false;
     loop {
         tokio::select! {
             event = session.next() => match event? {
                 Event::Ready => return Err(Error::Protocol),
                 Event::Reconnecting(_) => return Err(Error::Disconnected),
+                Event::AudioCompleted { item } => {
+                    if completed || item_id.as_ref() != Some(&item) { return Ok(false); }
+                    completed = true;
+                }
                 Event::Audio { item, pcm } => {
-                    if !matches_intro(&mut item_id, prior_item.as_deref(), item.as_deref()) { return Ok(false) }
+                    if completed || !matches_intro(&mut item_id, prior_item.as_deref(), item.as_deref()) { return Ok(false) }
                     playback.push(item, &pcm)?;
                 }
                 Event::Transcript { item, assistant: true, text } => {
-                    if !matches_intro(&mut item_id, prior_item.as_deref(), item.as_deref()) || !identifies_assistant(&text) {
+                    if completed || !matches_intro(&mut item_id, prior_item.as_deref(), item.as_deref()) || !identifies_assistant(&text) {
                         return Ok(false);
                     }
                     greeting.said(&text);
@@ -411,7 +416,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                     audible = true;
                     greeting.spoke();
                 }
-                if !playback.queued.is_empty() || playback.through.is_none_or(|end| now < end) {
+                if !completed || !playback.queued.is_empty() || playback.through.is_none_or(|end| now < end) {
                     continue;
                 }
                 if audible && greeting.disclosed() {
@@ -428,6 +433,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                             prior_item = item_id.take();
                             playback = Playback::default();
                             audible = false;
+                            completed = false;
                         }
                         Verdict::Refuse | Verdict::Fine => return Ok(false),
                     }
@@ -489,7 +495,7 @@ async fn talk(
                     }
                     state.send_modify(|s| s.call.speech += 1);
                 }
-                Event::TranscriptDelta(_) => {}
+                Event::AudioCompleted { .. } | Event::TranscriptDelta(_) => {}
                 Event::Transcript { .. } => state.send_modify(|s| s.call.speech += 1),
                 Event::ToolCall { id, name, arguments, started } => {
                     if name == "end_call" {

@@ -88,6 +88,8 @@ do not silently reroute audio to another account or provider.
 
 Implement `Provider::run` against the same `Input` and `Event` types. Keep wire messages,
 credentials, connection recovery and provider error parsing inside the adapter.
+Emit `AudioCompleted` for the audio item only after its response succeeds. The RTC host
+requires that event and local playback of the introduction before it admits a visitor.
 Return a new provider from each host's factory. A host can use a fake provider to
 test interruption, queue pressure and shutdown without a network connection.
 See [the test guide](../development/TESTING.md#grok-voice) for the offline and live checks.

@@ -114,6 +114,10 @@ impl CameraWatch {
         self.lost_since.is_none()
     }
 
+    pub(super) fn revoked(&self) -> bool {
+        self.device.as_ref().is_some_and(|device| device.revoked())
+    }
+
     /// Looks at the camera.
     ///
     /// # Errors

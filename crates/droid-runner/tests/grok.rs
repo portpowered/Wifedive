@@ -121,6 +121,7 @@ impl Visit {
     fn greet(&self) {
         self.send(Event::Audio { item: Some("intro".into()), pcm: 600i16.to_le_bytes().repeat(3200) });
         self.send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
+        self.send(Event::AudioCompleted { item: "intro".into() });
         self.rig.ready();
         assert!(matches!(self.messages.recv_timeout(DEADLINE).unwrap(), Input::Text {text:t,..} if t.contains(TASK)));
         if self.mic.lock().unwrap().is_some() {
@@ -599,6 +600,7 @@ fn the_transcript_and_queued_greeting_alone_cannot_open_the_camera_or_microphone
     visit.ask("playing", TASK);
     assert!(!visit.result("playing").1);
     assert_eq!(visit.ticks.load(Ordering::Relaxed), 0, "no microphone before the speaker drains");
+    visit.send(Event::AudioCompleted { item: "intro".into() });
     visit.rig.ready();
     assert!(matches!(visit.messages.recv_timeout(DEADLINE).unwrap(), Input::Text {text:t,..} if t.contains(TASK)));
     until("microphone ticks", || visit.ticks.load(Ordering::Relaxed) >= 4);
@@ -703,5 +705,64 @@ fn disclosure_must_match_the_played_item_and_identify_the_speaker() {
         visit.rig.ends_in_real_time(ExitReason::ModelRefused);
         assert_eq!(visit.heard.load(Ordering::Relaxed), 0);
         assert_eq!((visit.rig.moves(), visit.rig.device.count("start"), visit.rig.device.count("home")), (0, 0, 0));
+    }
+}
+
+#[test]
+fn a_gap_in_the_introduction_cannot_open_the_microphone_or_authorize_a_task() {
+    for end in [Event::Clear, Event::AudioCompleted { item: "different".into() }, Event::AudioCompleted { item: "intro".into() }] {
+        let mut visit = Visit::start(allowed(), |_| {}, |_, _| async { panic!("no work before disclosure") });
+        visit.send(Event::Audio { item: Some("intro".into()), pcm: 1100i16.to_le_bytes().repeat(3200) });
+        visit.send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
+        until("first greeting audio", || visit.rig.device.streamed().len() >= 3200);
+        visit.ask("gap", TASK);
+        assert!(!visit.result("gap").1);
+        assert_eq!(visit.ticks.load(Ordering::Relaxed), 0);
+        let complete = matches!(&end, Event::AudioCompleted { item } if item == "intro");
+        if complete {
+            visit.send(Event::Audio { item: Some("intro".into()), pcm: 1200i16.to_le_bytes().repeat(8000) });
+        }
+        visit.send(end);
+        if complete {
+            visit.rig.ready();
+            assert!(visit.rig.device.streamed().len() >= 11_200);
+            visit.finish();
+        } else {
+            visit.rig.ends_in_real_time(ExitReason::ModelRefused);
+            assert_eq!(visit.ticks.load(Ordering::Relaxed), 0);
+        }
+    }
+}
+
+#[test]
+fn expired_credential_or_revoked_camera_ends_a_live_task_despite_fresh_frames() {
+    for revoked in [true, false] {
+        let (started, wait) = mpsc::channel();
+        let mut visit = Visit::start(
+            Plan { keys: MINUTE, ..allowed() },
+            |_| {},
+            move |_, mut tools| {
+                let started = started.clone();
+                async move {
+                    let _ = look(&mut tools).await;
+                    started.send(()).unwrap();
+                    std::future::pending().await
+                }
+            },
+        );
+        visit.greet();
+        visit.ask("live", TASK);
+        wait.recv_timeout(DEADLINE).unwrap();
+        if revoked {
+            // The control channel closes, but the old media path still sends pictures.
+            visit.rig.device.end_camera();
+            visit.rig.device.thaw();
+            visit.rig.ends_in_real_time(ExitReason::DeviceLost);
+        } else {
+            visit.rig.step(MINUTE);
+            visit.rig.ends_in_real_time(ExitReason::TimeLimit);
+        }
+        assert_eq!(visit.rig.device.opened(), (1, 1));
+        assert_eq!((visit.rig.moves(), visit.rig.device.count("home")), (0, 0));
     }
 }

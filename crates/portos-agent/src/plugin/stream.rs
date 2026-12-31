@@ -233,6 +233,7 @@ async fn relay(
             socket.send(text(json!({"type":"reconnecting","active":on}))).await?;
             return Ok(Some(Update::Working(working)));
         }
+        Output::AudioCompleted { .. } => return Ok(None),
         Output::SpeechStarted(_) | Output::SpeechStopped => return Ok(Some(Update::Working(working))),
         Output::Audio { item: id, pcm } => {
             if id != *item {

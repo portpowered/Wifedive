@@ -79,7 +79,7 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
     let driver = if env.allow_talkback { driver.with_fixed_speaker() } else { driver };
     let driver = if env.grok.is_some() {
         let clock = time.clone();
-        let deadline = clock.at(env.session_expires_at.min(env.run_expires_at));
+        let deadline = clock.at(env.visit_deadline());
         driver.with_media_lease(move || deadline.saturating_sub(clock.now()))
     } else {
         driver

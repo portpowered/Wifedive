@@ -444,7 +444,7 @@ impl<'a> Run<'a> {
                 save: now + SAVE_EVERY,
                 save_wanted: None,
                 stop: now,
-                session_ends: time.at(env.session_expires_at),
+                session_ends: time.at(env.visit_deadline()),
                 keys_end: time.at(env.run_expires_at),
             },
             time,
@@ -575,6 +575,9 @@ impl<'a> Run<'a> {
                 End::now(ExitReason::Renew, "The container was told to stop")
             };
             return Err(End { hurry: true, ..end });
+        }
+        if (self.model.voice_agent() || self.model.audio_only()) && now >= self.due.session_ends {
+            return Err(End::now(ExitReason::TimeLimit, "The visit's access expired"));
         }
         self.listen(now)?;
         if !self.accepted {
@@ -846,7 +849,15 @@ impl<'a> Run<'a> {
     }
 
     fn watch_camera(&mut self, now: Duration) -> Result<(), End> {
-        match self.camera.look(now)? {
+        // An SFU can still forward pictures after Port OS has ended a
+        // shared attachment. They cannot authorize more work or a reopen.
+        let direct = self.model.voice_agent() || self.model.audio_only();
+        let news = if direct && self.camera.revoked() { None } else { self.camera.look(now)? };
+        if direct && self.camera.revoked() {
+            self.hold(Hold::Lost, true);
+            return Err(End::now(ExitReason::DeviceLost, "Port OS ended access to the camera"));
+        }
+        match news {
             None => {}
             Some(CameraNews::Opened(device)) => {
                 self.hearing.listen(device.as_ref());
@@ -1219,7 +1230,11 @@ impl<'a> Run<'a> {
         let Some(day) = parse(ends_at) else {
             return tracing::warn!("when the session ends is not readable: it ends as it was to at its start");
         };
-        self.due.session_ends = self.time.at(day);
+        self.due.session_ends = if self.model.voice_agent() || self.model.audio_only() {
+            self.due.session_ends.min(self.time.at(day))
+        } else {
+            self.time.at(day)
+        };
         self.closing = false;
     }
 
