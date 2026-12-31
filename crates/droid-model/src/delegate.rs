@@ -90,9 +90,11 @@ struct Job {
     work: Work,
 }
 
-pub(super) struct Background {
+/// Both kinds of direct call share the same control and microphone boundary.
+/// Only calls with a delegate can collect turn context or use device tools.
+pub(super) struct DeviceCall {
     device: Arc<dyn VoiceDevice>,
-    delegate: Delegate,
+    delegate: Option<Delegate>,
     job: Option<Job>,
     accept_after: Option<Instant>,
     latest_speech: Option<Instant>,
@@ -119,8 +121,8 @@ fn result(id: String, output: Value, respond: bool) -> Input {
     Input::ToolResult { id, output, respond }
 }
 
-impl Background {
-    pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
+impl DeviceCall {
+    pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Option<Delegate>) -> Self {
         Self {
             device,
             delegate,
@@ -184,6 +186,7 @@ impl Background {
     }
 
     pub(super) fn spoken(&mut self, at: Instant, item: Option<&str>) -> Option<Input> {
+        self.delegate.as_ref()?;
         self.latest_speech = Some(at);
         let interrupted = self.interrupt();
         if !self.recording() {
@@ -246,7 +249,7 @@ impl Background {
         send: impl Fn(Input) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let reply = match (name, background) {
-            ("stop_device", Some(agent)) => {
+            ("stop_device", Some(agent)) if agent.delegate.is_some() => {
                 if let Some(cancelled) = agent.stop() {
                     send(cancelled)?;
                 }
@@ -264,6 +267,9 @@ impl Background {
     /// No unbounded queue of commands. A new request must be made after a task is done.
     fn start(&mut self, id: String, arguments: &Value, started: Option<Instant>) -> Option<Input> {
         let reject = |reason: &str| json!({"error":reason});
+        let Some(delegate) = &self.delegate else {
+            return Some(result(id, reject("unknown tool"), true));
+        };
         // response.done can arrive after cancellation or even after control
         // has been handed back. Never give such a response a fresh permit.
         let permitted = started
@@ -291,7 +297,7 @@ impl Background {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .prompt(task, started, |at| self.device.response_permit(at) == Some(permit));
-        let work = (self.delegate)(prompt, tools);
+        let work = delegate(prompt, tools);
         let work =
             Box::pin(async move { tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err(Error::AgentOutcomeUnknown)) });
         self.job = Some(Job { id, permit, unknown_before: self.device.outcome_unknown(), work });

@@ -296,9 +296,10 @@ over the voice socket. Work pauses the silence countdown for at most 60 seconds 
 deadline still applies. The runner keeps no conversation or media recording. As for other talking agents,
 the visit note and task statuses can be saved in `runner.json`.
 
-A hold mutes capture. When control returns, Grok Agent asks the provider to clear queued microphone
-audio. A spoken task can start only after the provider confirms the clear. The call closes if that
-confirmation does not arrive within five seconds.
+A hold mutes capture. Interrupting or taking over a direct voice call discards speech waiting in
+the mixer. Frames already handed to the RTC speaker may still play. When control returns, both
+modes ask the provider to clear queued microphone audio. Spoken tasks and queued owner requests
+wait for confirmation. If it takes longer than five seconds, the call closes.
 
 Movement is off by default, including automatic docking. Set `"allowMovement":true` in this visit's
 `RUN_CONFIG` only when the owner has approved it. Anyone the microphone picks up could then ask to

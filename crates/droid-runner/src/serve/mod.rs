@@ -1108,6 +1108,7 @@ impl<'a> Run<'a> {
         let Some(live) = &self.live else { return Err(End::now(ExitReason::InternalError, "There is no device to talk through")) };
         let failed = |e| End::now(ExitReason::InternalError, format!("The camera's picture could not be passed on: {e}"));
         let surface = if self.model.audio_only() || self.model.voice_agent() {
+            live.slot.interruptible_speech();
             // The voice transport never sees pictures. An authorized viewer
             // can watch only in agent mode, with a configured relay.
             if self.model.voice_agent() && self.env.relay.is_some() {
@@ -1347,7 +1348,7 @@ impl<'a> Run<'a> {
             && self.call.open()
             // Delayed server speech from before a hold can still interrupt
             // work until the provider confirms the old input has been cleared.
-            && (!self.model.voice_agent() || self.live.as_ref().is_some_and(|live| live.slot.voice_ready()))
+            && (!(self.model.voice_agent() || self.model.audio_only()) || self.live.as_ref().is_some_and(|live| live.slot.voice_ready()))
             && let Some(task) = self.tasks.next()
         {
             // Check the complete instruction (including the task number) before queuing it.

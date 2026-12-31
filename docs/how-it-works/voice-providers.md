@@ -27,7 +27,12 @@ own call path.
 3. On `Event::Clear`, discard buffered playback. If playback was interrupted, send
    `Input::Truncate` with the item ID and milliseconds heard for that item. Match every
    tool result to its call ID. Keep device permissions and tool execution in the host.
-4. Drop the session on exit. This cancels the provider task even during connection
+4. On a shared device, mute the microphone and interrupt pending work when someone
+   takes control. Discard queued playback. At handback send `Input::ClearAudio`,
+   then wait for `Event::InputCleared` before accepting speech or releasing queued
+   owner requests. The RTC runner closes the call if this takes over five seconds.
+   Recheck the start time of every action against the last change of control.
+5. Drop the session on exit. This cancels the provider task even during connection
    setup. Let any credential rotation already in progress finish persisting the grant.
    Keep raw frames, transcripts and credentials out of logs.
 

@@ -14,7 +14,7 @@ use portos_voice::{Error, Event, Input, Provider, Session};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::delegate::{self, Background, Delegate, VoiceTools};
+use crate::delegate::{self, Delegate, DeviceCall, VoiceTools};
 use crate::greeting::{Greeting, Verdict, identifies_assistant};
 use crate::microphone::Microphone;
 use crate::{CallSetup, CallState, EndKind, Ended, Model, ModelCall, ModelError, Stop, Timing};
@@ -90,15 +90,14 @@ impl<P: Provider> Model for VoiceModel<P> {
             return Err(ModelError::Ended);
         }
         let mut tools = vec![end_call()];
-        let background = match (&self.delegate, &setup.voice_device) {
-            (Some(delegate), Some(device)) => {
-                tools.extend(delegate::functions());
-                Some(Background::new(Arc::clone(device), Arc::clone(delegate)))
+        if self.delegate.is_some() {
+            if setup.voice_device.is_none() {
+                return Err(ModelError::Setup("No device for the voice agent".into()));
             }
-            (Some(_), None) => return Err(ModelError::Setup("No device for the voice agent".into())),
-            (None, _) => None,
-        };
-        let handoff = background.as_ref().map(|agent| Arc::clone(&agent.handoff));
+            tools.extend(delegate::functions());
+        }
+        let background = setup.voice_device.as_ref().map(|device| DeviceCall::new(Arc::clone(device), self.delegate.clone()));
+        let handoff = background.as_ref().filter(|_| self.delegate.is_some()).map(|call| Arc::clone(&call.handoff));
         let provider = (self.provider)(std::mem::take(&mut setup.instructions), tools);
         let (opened, opening) = sync_channel(1);
         let (state, latest) = watch::channel(Status::default());
@@ -292,14 +291,14 @@ impl Playback {
     fn interrupt(
         &mut self,
         setup: &CallSetup,
-        background: &mut Option<Background>,
+        background: &mut Option<DeviceCall>,
         state: &watch::Sender<Status>,
         send: impl Fn(Input) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if let Some(device) = &setup.voice_device {
             device.clear_audio();
         }
-        if let Some(cancelled) = background.as_mut().and_then(Background::interrupt) {
+        if let Some(cancelled) = background.as_mut().and_then(DeviceCall::interrupt) {
             send(cancelled)?;
             state.send_modify(|s| s.call.thinking = false);
         }
@@ -326,7 +325,7 @@ impl Playback {
         &mut self,
         now: Instant,
         setup: &mut CallSetup,
-        background: &mut Option<Background>,
+        background: &mut Option<DeviceCall>,
         send: impl Fn(Input) -> Result<(), Error>,
     ) -> Result<(bool, bool), Error> {
         let paused = self.paused(now, setup, send)?;
@@ -402,7 +401,7 @@ fn listen(microphone: &mut Microphone, now: Instant, muted: bool, send: impl Fn(
 }
 
 fn hangup(
-    background: &mut Option<Background>,
+    background: &mut Option<DeviceCall>,
     setup: &mut CallSetup,
     state: &watch::Sender<Status>,
     id: String,
@@ -525,7 +524,7 @@ async fn begin(session: &mut Session, setup: &mut CallSetup, opened: &Opened, ti
     Ok(None)
 }
 
-fn open_after_disclosure(setup: &mut CallSetup, background: Option<&mut Background>, opened: &Opened, session: &Session) -> Microphone {
+fn open_after_disclosure(setup: &mut CallSetup, background: Option<&mut DeviceCall>, opened: &Opened, session: &Session) -> Microphone {
     if let Some(agent) = background {
         agent.disclosed();
     }
@@ -539,7 +538,7 @@ fn open_after_disclosure(setup: &mut CallSetup, background: Option<&mut Backgrou
 async fn talk(
     provider: impl Provider,
     mut setup: CallSetup,
-    mut background: Option<Background>,
+    mut background: Option<DeviceCall>,
     opened: &Opened,
     state: &watch::Sender<Status>,
 ) -> Result<Ended, Error> {
@@ -563,7 +562,7 @@ async fn talk(
                 // A visit must not reconnect after the connection is lost.
                 Event::Reconnecting(_) => return Err(Error::Disconnected),
                 Event::Audio { item, pcm } => {
-                    if background.as_ref().is_none_or(Background::recording) {
+                    if background.as_ref().is_none_or(DeviceCall::recording) {
                         playback.push(item, &pcm)?;
                     }
                 }
@@ -596,16 +595,16 @@ async fn talk(
                         goodbye = Some(Instant::now());
                         let _ = send(hangup(&mut background, &mut setup, state, id, &arguments));
                     } else {
-                        let was_busy = background.as_ref().is_some_and(Background::busy);
-                        Background::handle(&mut background, id, &name, &arguments, started, send)?;
+                        let was_busy = background.as_ref().is_some_and(DeviceCall::busy);
+                        DeviceCall::handle(&mut background, id, &name, &arguments, started, send)?;
                         state.send_modify(|s| {
-                            s.call.thinking = background.as_ref().is_some_and(Background::busy);
+                            s.call.thinking = background.as_ref().is_some_and(DeviceCall::busy);
                             s.call.actions += u64::from(!was_busy && s.call.thinking);
                         });
                     }
                 }
             },
-            reply = Background::next(&mut background) => {
+            reply = DeviceCall::next(&mut background) => {
                 state.send_modify(|s| s.call.thinking = false);
                 send(reply)?;
             }

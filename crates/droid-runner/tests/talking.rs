@@ -383,6 +383,39 @@ mod audio_only {
     }
 
     #[test]
+    fn an_audio_only_handback_drops_old_speech_before_releasing_new_owner_text() {
+        let (mut rig, mut inputs, events) = direct();
+        greet(&rig, &events);
+        next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains("greet the visitor")));
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass(3 * SECOND);
+        assert_eq!(rig.port_os.status(), Some(RunStatus::Paused));
+        rig.port_os.ask("new", "Read this label aloud");
+        rig.port_os.want(DesiredState::Running);
+        rig.pass(3 * SECOND);
+        rig.ready();
+        let pending = next(&mut inputs, |i| matches!(i, Input::ClearAudio | Input::Text { requested: Some(_), .. }));
+        assert_eq!(pending, Input::ClearAudio);
+        events.blocking_send(Event::Audio { item: Some("old".into()), pcm: 6500i16.to_le_bytes().repeat(3200) }).unwrap();
+        let now = Instant::now();
+        events.blocking_send(Event::InputCleared).unwrap();
+        loop {
+            assert!(now.elapsed() < 5 * SECOND && !rig.over(), "waiting for the new owner task");
+            rig.step(Duration::from_millis(100));
+            if let Ok(Input::Text { requested: Some(at), text }) = inputs.try_recv() {
+                assert!(at > now && text.contains("Read this label aloud"));
+                break;
+            }
+        }
+        events.blocking_send(Event::Audio { item: Some("new".into()), pcm: 2500i16.to_le_bytes().repeat(3200) }).unwrap();
+        until("fresh speech", || loudest(&rig) > 1400);
+        rig.port_os.want(DesiredState::Ended);
+        rig.ends(ExitReason::UserStopped);
+        assert!(loudest(&rig) < 4000);
+        assert_eq!(rig.moves(), 0);
+    }
+
+    #[test]
     fn an_audio_only_visit_rejects_even_unsolicited_agent_calls() {
         let (mut rig, mut inputs, events) = direct();
         greet(&rig, &events);

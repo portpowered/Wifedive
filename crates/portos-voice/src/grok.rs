@@ -250,11 +250,27 @@ enum Phase {
 #[derive(Clone, Copy, Default)]
 struct Origin(Option<Instant>);
 
+/// A committed VAD turn can still be waiting for response.created when
+/// the input buffer is cleared. Do not let it consume a fresh request.
+#[derive(Default, PartialEq)]
+enum Flush {
+    #[default]
+    Initial,
+    Clearing,
+    Draining,
+    Cleared,
+}
+
+impl Flush {
+    fn pending(&self) -> bool {
+        matches!(self, Self::Clearing | Self::Draining)
+    }
+}
+
 #[derive(Default)]
 struct State {
     active: bool,
-    clearing: bool,
-    cleared: bool,
+    flush: Flush,
     create: Option<Origin>,
     requested: Option<Origin>,
     speaking: Option<Instant>,
@@ -278,8 +294,8 @@ impl State {
             Input::Audio(pcm) if !pcm.is_empty() && pcm.len() <= 96_000 && pcm.len().is_multiple_of(2) => {
                 Ok(json!({"type":"input_audio_buffer.append","audio":STANDARD.encode(pcm)}))
             }
-            Input::ClearAudio if !self.clearing => {
-                self.clearing = true;
+            Input::ClearAudio if !self.flush.pending() => {
+                self.flush = Flush::Clearing;
                 self.calls.clear();
                 self.audio_item = None;
                 self.create = None;
@@ -384,6 +400,37 @@ impl State {
         Ok(())
     }
 
+    async fn created(&mut self, response: Option<&str>, events: &mpsc::Sender<Event>) -> Result<(), Error> {
+        if let Some(id) = response {
+            if id.len() > 256 || self.announced.len() >= 4096 {
+                return Err(Error::Protocol);
+            }
+            if !self.announced.insert(id.into()) {
+                return Ok(());
+            }
+        }
+        if self.audio_item.take().is_some() && self.phase != Phase::Interrupted {
+            emit(events, Event::Clear).await?;
+        }
+        self.calls.clear();
+        let spoken = self.spoken.take();
+        // A response can begin after handback even though its request
+        // preceded the flush. Only resume playback for a new turn.
+        let stale = self.flush.pending() || (self.flush == Flush::Cleared && self.requested.is_none() && spoken.is_none());
+        self.phase = if stale { Phase::Interrupted } else { Phase::Playing };
+        self.competing_speech = self.requested.and(spoken);
+        self.started = self.requested.take().map_or(spoken, |origin| origin.0);
+        self.response = response.map(str::to_owned);
+        self.active = true;
+        if self.flush != Flush::Draining {
+            return Ok(());
+        }
+        // The delayed response now has its own identity and is
+        // interrupted. New response.create waits for its done.
+        self.flush = Flush::Cleared;
+        emit(events, Event::InputCleared).await
+    }
+
     async fn handle(&mut self, e: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
         let kind = e["type"].as_str().ok_or(Error::Protocol)?;
         let response = e["response_id"].as_str().or_else(|| e["response"]["id"].as_str());
@@ -412,36 +459,15 @@ impl State {
                 }
                 return Err(Error::Refused);
             }
-            "response.created" => {
-                if let Some(id) = response {
-                    if id.len() > 256 || self.announced.len() >= 4096 {
-                        return Err(Error::Protocol);
-                    }
-                    if !self.announced.insert(id.into()) {
-                        return Ok(());
-                    }
-                }
-                if self.audio_item.take().is_some() && self.phase != Phase::Interrupted {
-                    emit(events, Event::Clear).await?;
-                }
-                self.calls.clear();
-                let spoken = self.spoken.take();
-                // A response can begin after handback even though its request
-                // preceded the flush. Only resume playback for a new turn.
-                let stale = self.clearing || (self.cleared && self.requested.is_none() && spoken.is_none());
-                self.phase = if stale { Phase::Interrupted } else { Phase::Playing };
-                self.competing_speech = self.requested.and(spoken);
-                self.started = self.requested.take().map_or(spoken, |origin| origin.0);
-                self.response = response.map(str::to_owned);
-                self.active = true;
-                return Ok(());
-            }
-            "input_audio_buffer.cleared" if self.clearing => {
-                self.clearing = false;
-                self.cleared = true;
+            "response.created" => return self.created(response, events).await,
+            "input_audio_buffer.cleared" if self.flush == Flush::Clearing => {
                 self.speaking = None;
-                self.spoken = None;
                 self.competing_speech = None;
+                if self.spoken.take().is_some() {
+                    self.flush = Flush::Draining;
+                    return Ok(());
+                }
+                self.flush = Flush::Cleared;
                 Event::InputCleared
             }
             "input_audio_buffer.speech_started" => {

@@ -177,14 +177,50 @@ async fn clearing_the_microphone_drops_uncommitted_speech_and_waits_for_acknowle
         assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
         assert_eq!(session.next().await.unwrap(), Event::Clear);
         assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
-        assert_eq!(session.next().await.unwrap(), Event::InputCleared);
         send(&mut peer, json!({"type":"response.created","response":{"id":"a"}})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::InputCleared);
         send(&mut peer, json!({"type":"response.output_audio.delta","response_id":"a","delta":"AQI="})).await.unwrap();
         let task = json!({"type":"function_call","call_id":"old","name":"background_agent","arguments":"{}"});
         send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[task]}})).await.unwrap();
         // Neither a stale action nor a late sound can cross the input clear.
         send(&mut peer, json!({"type":"input_audio_buffer.speech_started","item_id":"new"})).await.unwrap();
         assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { item: Some(item), .. } if item == "new"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_delayed_response_after_clear_cannot_borrow_the_next_owner_request() {
+    timeout(WITHIN, async {
+        let (mut session, mut peer) = connected().await;
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
+        assert_eq!(session.next().await.unwrap(), Event::Clear);
+        assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+        session.input.send(Input::ClearAudio).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "input_audio_buffer.clear");
+        send(&mut peer, json!({"type":"input_audio_buffer.cleared"})).await.unwrap();
+        // Even an owner request already in the input channel must wait for
+        // the earlier automatic response to drain before response.create.
+        let owner = Instant::now();
+        session.input.send(Input::Text { text: "Check the camera".into(), requested: Some(owner) }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        let tool = |id: &str| json!({"type":"function_call","name":"background_agent","arguments":"{}","call_id":id});
+        send(&mut peer, json!({"type":"response.created","response":{"id":"a"}})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::InputCleared);
+        send(&mut peer, json!({"type":"response.done","response":{"id":"a","status":"completed","output":[tool("old")]}})).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        send(&mut peer, json!({"type":"response.created","response":{"id":"b"}})).await.unwrap();
+        send(&mut peer, json!({"type":"response.done","response":{"id":"b","status":"completed","output":[tool("fresh")]}})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::ToolCall {id, started:Some(at), ..} if id == "fresh" && at == owner));
+        session.input.send(Input::ToolResult { id: "fresh".into(), output: json!({}), respond: false }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        session.input.send(Input::ClearAudio).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "input_audio_buffer.clear");
+        send(&mut peer, json!({"type":"input_audio_buffer.cleared"})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::InputCleared);
     })
     .await
     .unwrap();

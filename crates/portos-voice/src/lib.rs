@@ -70,7 +70,8 @@ pub enum Event {
         item: Option<String>,
     },
     SpeechStopped,
-    /// Acknowledgement of one pending `ClearAudio` on this connection.
+    /// The provider acknowledged `ClearAudio` and any pending voice turn
+    /// has been isolated from the next request.
     InputCleared,
     TranscriptDelta(String),
     Transcript {
