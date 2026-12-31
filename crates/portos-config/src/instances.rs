@@ -239,7 +239,7 @@ pub fn needs_droid_setup(home: &Home) -> Result<bool, InstanceEditError> {
     let mut invalid = None;
     let existing = find_instance_with(home, "agent", |file, id| {
         if file == destination || id.is_none_or(|id| portos_domain::validate_name("instance id", id).is_err()) {
-            invalid = Some(unreadable("agent", file, "missing or unexpected instance.id"));
+            invalid = Some(unreadable("agent", file, "missing or unexpected instance.id".to_owned()));
         }
     })?;
     if existing.is_some() {

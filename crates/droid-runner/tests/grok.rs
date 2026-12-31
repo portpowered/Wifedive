@@ -123,9 +123,8 @@ impl Visit {
         self.send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         self.send(Event::AudioCompleted { item: "intro".into() });
         self.rig.ready();
-        let (text, requested) = match self.messages.recv_timeout(DEADLINE).unwrap() {
-            Input::Text { text, requested: Some(at) } => (text, at),
-            _ => unreachable!("expected the owner's request"),
+        let Input::Text { text, requested: Some(requested) } = self.messages.recv_timeout(DEADLINE).unwrap() else {
+            unreachable!("expected the owner's request");
         };
         assert!(text.contains(TASK));
         if self.mic.lock().unwrap().is_some() {

@@ -175,8 +175,8 @@ impl ModelCall for Call {
             return Err(ModelError::Setup("Invalid voice input".into()));
         }
         let slot = self.input.try_reserve().map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => ModelError::Unavailable("The call is behind".into()),
-            mpsc::error::TrySendError::Closed(_) => ModelError::Ended,
+            mpsc::error::TrySendError::Full(()) => ModelError::Unavailable("The call is behind".into()),
+            mpsc::error::TrySendError::Closed(()) => ModelError::Ended,
         })?;
         // Record only accepted requests, before their response can arrive.
         // Disclosure and status lines have no user origin.
@@ -460,6 +460,17 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
     }
 }
 
+fn open_after_disclosure(setup: &mut CallSetup, background: Option<&mut Background>, opened: &Opened, session: &Session) -> Microphone {
+    if let Some(agent) = background {
+        agent.disclosed();
+    }
+    let mut microphone = Microphone::new(setup.hears.take(), Instant::now());
+    // Throw away every sample that arrived before confirmed disclosure.
+    microphone.frames(Instant::now(), true, |_| {});
+    let _ = opened.send(Ok(session.input.clone()));
+    microphone
+}
+
 async fn talk(
     provider: impl Provider,
     mut setup: CallSetup,
@@ -482,13 +493,7 @@ async fn talk(
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let input = session.input.clone();
     let send = |message| enqueue(&input, message);
-    if let Some(agent) = &mut background {
-        agent.disclosed();
-    }
-    let mut microphone = Microphone::new(setup.hears.take(), Instant::now());
-    // Throw away every sample that arrived before confirmed disclosure.
-    microphone.frames(Instant::now(), true, |_| {});
-    let _ = opened.send(Ok(session.input.clone()));
+    let mut microphone = open_after_disclosure(&mut setup, background.as_mut(), opened, &session);
     let mut playback = Playback::default();
     let mut speaking = false;
     let mut goodbye = None;
