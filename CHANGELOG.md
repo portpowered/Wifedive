@@ -8,6 +8,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- The Google Cast plugin can show a live WebRTC stream, such as a droid's view, on a Chromecast or a TV with
+  Chromecast built in (`rtc-viewer`, with the device making the offer). It opens a page of ours on the device, which
+  you host and register with Google once: set `viewer_app_id`. The page loads Google's Cast library, and asks the STUN
+  servers in `viewer_stun`, none by default, for the network's public address. See
+  [Show a live stream](docs/guides/google-cast.md#show-a-live-stream).
 - The Skydive protocol is written down for clients in other languages: `api/skydive/` has an OpenAPI file for the
   call that creates or re-establishes a session, an AsyncAPI file for every message on the data channel, and a
   profile of the WebRTC connection, with a description of every field. There is a

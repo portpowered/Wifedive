@@ -1,6 +1,6 @@
 # Chromecast and Google Cast devices from the command line
 
-The `google-cast` plugin makes every Google Cast device on your network a Port OS device: a Chromecast, a TV with Chromecast built in, or a Cast speaker. Each one is a `speaker` (volume and mute) and a `media-player` (play, pause, stop, and playing a URL). You can then control them with `portos devices control`, from a daemon, or from an AI coding tool through `portos mcp`. Everything stays on your network: the plugin finds devices with mDNS and talks to them directly, never through a Google service.
+The `google-cast` plugin makes every Google Cast device on your network a Port OS device: a Chromecast, a TV with Chromecast built in, or a Cast speaker. Each one is a `speaker` (volume and mute) and a `media-player` (play, pause, stop, and playing a URL). You can then control them with `portos devices control`, from a daemon, or from an AI coding tool through `portos mcp`. Everything stays on your network, except what [a live stream](#show-a-live-stream) needs: the plugin finds devices with mDNS and talks to them directly, never through a Google service.
 
 > **Status (development builds).** The plugin is in this repository (`plugins/google-cast`) and runs with the system Python (3.9 or newer, standard library only). Packaged, signed releases with a managed Python arrive with M6. Until then, install it from a checkout as shown below.
 
@@ -50,6 +50,8 @@ With an empty `[config]` the plugin finds devices itself. To list devices from t
 | `request_timeout_ms` | `5000` | How long to wait for a device. |
 | `poll_interval_ms` | `15000` | How often to look for devices and read their state, to pick up changes made elsewhere, such as with a remote or a phone. `0` turns polling off. |
 | `close_when_done` | `false` | When a clip started with `play-uri` plays to its end, stop the Default Media Receiver, so a TV goes back to its home screen. See [Going back to the home screen](#going-back-to-the-home-screen). |
+| `viewer_app_id` | none | The application ID of your live view page. With it, a device with a screen can show a live WebRTC stream. See [Show a live stream](#show-a-live-stream). |
+| `viewer_stun` | none | STUN servers the live view page uses, such as `["stun:stun.cloudflare.com:3478"]`. Needed for a stream from outside your network. |
 
 ## 3. Control your devices
 
@@ -107,6 +109,29 @@ A device's ID comes from its Cast ID, for example `cast/5fbcb5064e9bb44467f9b965
 
 From an AI coding tool, add `portos mcp` as described in the [CLI guide](cli.md#use-from-an-ai-coding-tool-portos-mcp); the devices appear to it as devices.
 
+### Show a live stream
+
+A Chromecast can open a web page of ours and play a WebRTC stream in it, such as a droid's live view, with less delay than a video URL. The page is `viewer/index.html` in the plugin. A Chromecast opens only pages registered with Google, so this needs a one-time setup:
+
+1. Host `viewer/index.html` where the Chromecast can load it. While you test, plain HTTP on your own network works, for example `python3 -m http.server 8010 --directory plugins/google-cast/viewer` on a computer whose address stays the same. A published application needs `https://`.
+2. In the [Google Cast SDK Developer Console](https://cast.google.com/publish), add a **Custom Receiver** with the page's address, and note its application ID. Google charges a one-time $5 for the developer account. You do not need to publish the application to use it on your own devices.
+3. In the same console, add your Chromecast by its serial number. After about 15 minutes, when it says it is ready for testing, restart the Chromecast.
+4. Set `viewer_app_id` to the application ID in the instance's `[config]`.
+
+A device with a screen then has the `rtc-viewer` interface, in the mode where the device makes the offer (`ENDPOINT_OFFER`):
+
+| Message (body) | What it does |
+|---|---|
+| `view-session-for-answer` (`{"viewId", "title"?, "maxDuration"?}`) | Opens the page, in place of whatever the device shows, and answers `viewing-offer-generated` with the page's SDP offer: H.264 video and Opus audio, both only received. |
+| `complete-viewing-with-answer` (`{"viewId", "answer": {"format": "SDP", "value"}}`) | Gives the page the sender's answer, within 30 seconds of the offer. The stream then plays. |
+| `stop-viewing` (`{"viewId"}`) | Closes the page if it shows that view. |
+
+The attribute `viewing-state` says whether a view is `IDLE`, `CONNECTING` or `PLAYING`. The page closes itself, and the TV goes back to its home screen, when no answer or picture comes, when the connection is lost, or after `maxDuration` seconds (an hour at most).
+
+The media goes from the sender to the Chromecast directly. A sender outside your network, such as a hosted droid, has to know your network's public address: set `viewer_stun`, and the page asks those servers for it. That is the only thing here, besides the page and Google's Cast library that it loads, that leaves your network. The `viewing-ended` event, data channels and offers made by the sender are not supported.
+
+A device given in `hosts` is assumed to have a screen when `viewer_app_id` is set.
+
 ## Troubleshooting
 
 The plugin's typed errors are in the [error reference](../reference/errors.md#google-cast).
@@ -117,6 +142,8 @@ The plugin's typed errors are in the [error reference](../reference/errors.md#go
 | Exit code 1, `DEVICE_UNREACHABLE` | The device is off, asleep without network standby, or changed its address. Nothing was sent. | Turn it on. With `hosts`, check the address. |
 | Exit code 7, `NO_MEDIA_SESSION` | `play` or `pause` with nothing playing. | Start something first, or use `play-uri`. |
 | Exit code 6 | The device stopped answering after it received the command. It may have acted. | Check with `portos devices show` before retrying. |
+
+| Exit code 1, `LAUNCH_ERROR`, for a live view | The Chromecast does not know the application ID: it is wrong, or the Chromecast is not registered or was not restarted since. | Check both in the Cast console, then restart the Chromecast. |
 
 ## Limits
 

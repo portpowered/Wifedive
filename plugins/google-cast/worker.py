@@ -7,13 +7,16 @@ protocol on the LAN; nothing goes to Google. Config: ``hosts`` (optional
 addresses; when absent, devices are discovered), ``discovery_timeout_ms``,
 ``request_timeout_ms``, ``poll_interval_ms`` (0 turns polling off),
 ``close_when_done`` (stop the Default Media Receiver when a ``play-uri``
-clip plays to its end, so the TV goes back to its home screen).
+clip plays to its end, so the TV goes back to its home screen),
+``viewer_app_id`` (the live view page's Cast application ID, which makes a
+device with a screen an ``rtc-viewer``) and ``viewer_stun`` (STUN servers for it).
 
 A device's native ID is its Cast ID, so it survives the device changing its
 IP address or name.
 """
 
 import asyncio
+import datetime
 import json
 import mimetypes
 import posixpath
@@ -28,6 +31,7 @@ import cast_discovery
 import castv2
 from castv2 import CastError
 from portos_sdk import (
+    CAPABILITY_PREFIX,
     CONFLICT,
     INVALID_CONFIG,
     INVALID_PARAMS,
@@ -54,6 +58,12 @@ VIDEO_OUT = 0x1
 # and how long to watch media of unknown length (a live stream).
 WATCH_MARGIN_S = 600.0
 WATCH_UNKNOWN_S = 3600.0
+# rtc-viewer: how long the page waits for the answer to its offer, and how
+# long opening the page and making the offer may take.
+ANSWER_S = 30
+OPEN_VIEW_S = 25.0
+MAX_VIEW_S = 3600
+MAX_SDP = 48 * 1024
 # Adaptive streaming manifests, by file extension. Python's own table differs
 # between versions and systems and lacks DASH, and the media receiver chooses
 # its player by this type.
@@ -68,6 +78,7 @@ class Device:
         self.name = name
         self.model = model
         self.capabilities = capabilities
+        self.viewer = False  # it can open the live view page
         self.status: Optional[Dict[str, Any]] = None  # last read; None while unreachable
         self.mac: Optional[str] = None  # from this computer's neighbor table
 
@@ -119,10 +130,23 @@ def has_volume(device: Device) -> bool:
     return volume.get("controlType") != "fixed"
 
 
-def interfaces(device: Device) -> Dict[str, str]:
-    result = {"media-player": "1.0"}
+def interfaces(device: Device) -> Dict[str, Any]:
+    result: Dict[str, Any] = {"media-player": "1.0"}
     if has_volume(device):
         result["speaker"] = "1.0"
+    if device.viewer:
+        result["rtc-viewer"] = {
+            "version": "1.0",
+            "messages": ["view-session-for-answer", "complete-viewing-with-answer", "stop-viewing"],
+            "configuration": {
+                "supportedStreams": [
+                    {"id": "video", "mediaKind": "VIDEO", "direction": "RECVONLY", "codecs": ["video/H264"]},
+                    {"id": "audio", "mediaKind": "AUDIO", "direction": "RECVONLY", "codecs": ["audio/opus"]},
+                ],
+                "iceMode": "FULL_OFFER",
+                "offerModes": ["ENDPOINT_OFFER"],
+            },
+        }
     return result
 
 
@@ -151,6 +175,13 @@ def attributes(device: Device) -> Dict[str, Any]:
         if isinstance(position, (int, float)) and position >= 0:
             now["positionMs"] = int(position * 1000)
     attrs["now-playing"] = now
+    if device.viewer:
+        shown = status.get("viewer") or {}
+        state = shown.get("state")
+        viewing: Dict[str, Any] = {"state": state if state in ("CONNECTING", "PLAYING") else "IDLE"}
+        if viewing["state"] != "IDLE" and shown.get("viewId"):
+            viewing["viewId"] = str(shown["viewId"])
+        attrs["viewing-state"] = viewing
     return attrs
 
 
@@ -221,6 +252,17 @@ def media_for(body: Dict[str, Any]) -> Tuple[Dict[str, Any], float]:
     return media, offset / 1000
 
 
+def view_id_of(body: Dict[str, Any]) -> str:
+    view_id = body.get("viewId")
+    if not isinstance(view_id, str) or not 0 < len(view_id) <= 64:
+        raise RpcError(INVALID_PARAMS, "viewId must be 1 to 64 characters")
+    return view_id
+
+
+def view_reply(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    return {"header": {"namespace": CAPABILITY_PREFIX + "rtc-viewer", "name": name, "version": "1.0"}, "body": body}
+
+
 def watch_limit(loaded: castv2.Loaded, offset: float) -> float:
     """How long to watch a clip for its end: its remaining length plus a
     margin (for buffering and pauses), or an hour when its length is unknown."""
@@ -249,6 +291,8 @@ class Cast(Instance):
         self.poller: Optional["asyncio.Task[None]"] = None
         self.problem: Optional[str] = None  # why the last look for devices failed
         self.close_when_done = False
+        self.viewer_app: Optional[str] = None
+        self.viewer_stun: List[str] = []
         self.watches: Dict[str, Watch] = {}  # native ID -> the watch on its clip; at most one each
         self.launched: Dict[str, str] = {}  # native ID -> the media receiver session this plugin last launched there
         self.retired: List[Watch] = []  # watches replaced without waiting for them, joined on stop
@@ -259,6 +303,12 @@ class Cast(Instance):
             raise RpcError(INVALID_CONFIG, "hosts must be a list of addresses, such as [\"192.168.1.30\"]")
         if not isinstance(config.get("close_when_done", False), bool):
             raise RpcError(INVALID_CONFIG, "close_when_done must be true or false")
+        app_id = config.get("viewer_app_id")
+        if app_id is not None and (not isinstance(app_id, str) or not re.fullmatch(r"[0-9A-Fa-f]{8}", app_id)):
+            raise RpcError(INVALID_CONFIG, "viewer_app_id must be the 8 letters and digits the Google Cast SDK Developer Console shows")
+        stun = config.get("viewer_stun", [])
+        if not isinstance(stun, list) or not all(isinstance(u, str) and re.fullmatch(r"stun:[A-Za-z0-9.-]+(:[0-9]+)?", u) for u in stun):
+            raise RpcError(INVALID_CONFIG, "viewer_stun must be a list of addresses such as \"stun:stun.example.com:3478\"")
 
     async def start(self, ctx, config):
         self.ctx = ctx
@@ -268,6 +318,8 @@ class Cast(Instance):
         self.discovery_timeout = config.get("discovery_timeout_ms", 3000) / 1000
         self.timeout = config.get("request_timeout_ms", 5000) / 1000
         self.close_when_done = config.get("close_when_done", False)
+        self.viewer_app = str(config["viewer_app_id"]).upper() if config.get("viewer_app_id") else None
+        self.viewer_stun = config.get("viewer_stun", [])
         await self.refresh()
         interval = config.get("poll_interval_ms", 15000) / 1000
         if interval > 0:
@@ -305,6 +357,9 @@ class Cast(Instance):
             ]
         devices: Dict[str, Device] = {}
         for device in found:
+            # Only mDNS says whether a device has a screen; one given in
+            # ``hosts`` is taken to have one when the page is configured.
+            device.viewer = self.viewer_app is not None and (self.hosts is not None or bool(device.capabilities & VIDEO_OUT))
             devices.setdefault(device.native, device)
         return devices
 
@@ -332,7 +387,7 @@ class Cast(Instance):
         is None (or, with ``quiet``, the error is not raised)."""
         device = await self.find(native)
         try:
-            device.status = await self.call(castv2.read_status, device.host, device.port, self.timeout)
+            device.status = await self.call(castv2.read_status, device.host, device.port, self.timeout, self.viewer_app)
         except CastError as e:
             device.status = None
             if not quiet:
@@ -509,10 +564,60 @@ class Cast(Instance):
         self.start_watch(native, device, loaded, offset)
         await self.report(native)
 
+    async def viewer(self, native: str) -> Device:
+        device = await self.find(native)
+        if not device.viewer:
+            raise RpcError(UNSUPPORTED, f"{device.name} cannot show a live view")
+        return device
+
+    @message("rtc-viewer/view-session-for-answer")
+    async def view_for_answer(self, native, msg):
+        body = body_of(msg)
+        view_id = view_id_of(body)
+        duration = body.get("maxDuration", MAX_VIEW_S)
+        if isinstance(duration, bool) or not isinstance(duration, int) or not 1 <= duration <= MAX_VIEW_S:
+            raise RpcError(INVALID_PARAMS, f"maxDuration must be a whole number of seconds from 1 to {MAX_VIEW_S}")
+        if body.get("dataChannels"):
+            raise RpcError(UNSUPPORTED, "the live view page opens no data channels")
+        view = {"viewId": view_id, "maxDuration": duration, "answerSeconds": ANSWER_S + 5, "iceServers": [{"urls": self.viewer_stun}] if self.viewer_stun else []}
+        title = body.get("title")
+        if isinstance(title, str) and title:
+            view["title"] = title[:80]
+        device = await self.viewer(native)
+        await self.end_watch(native)
+        try:
+            sdp = await self.call(castv2.viewer_offer, device.host, device.port, max(self.timeout, OPEN_VIEW_S), self.viewer_app, view)
+        except CastError as e:
+            raise command_error(device, e) from None
+        deadline = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=ANSWER_S)
+        # Not reported here: the caller has only so long to answer.
+        return view_reply(
+            "viewing-offer-generated",
+            {"viewId": view_id, "offer": {"format": "SDP", "value": sdp}, "answerDeadline": deadline.strftime("%Y-%m-%dT%H:%M:%SZ")},
+        )
+
+    @message("rtc-viewer/complete-viewing-with-answer")
+    async def complete_view(self, native, msg):
+        body = body_of(msg)
+        view_id = view_id_of(body)
+        answer = body.get("answer")
+        sdp = answer.get("value") if isinstance(answer, dict) and answer.get("format", "SDP") == "SDP" else None
+        if not isinstance(sdp, str) or not 0 < len(sdp) <= MAX_SDP:
+            raise RpcError(INVALID_PARAMS, "answer must hold an SDP answer in value")
+        await self.viewer(native)
+        await self.command(native, castv2.viewer_answer, self.viewer_app, view_id, sdp)
+        return view_reply("viewing-answer-accepted", {"viewId": view_id})
+
+    @message("rtc-viewer/stop-viewing")
+    async def stop_view(self, native, msg):
+        view_id = view_id_of(body_of(msg))
+        await self.viewer(native)
+        await self.command(native, castv2.viewer_stop, self.viewer_app, view_id)
+
 
 def command_error(device: Device, e: CastError) -> RpcError:
     """A failed command: unknown outcome whenever the device may have acted on it."""
-    if e.refusal == "INVALID_PLAYER_STATE":
+    if e.refusal in ("INVALID_PLAYER_STATE", "NO_VIEW", "REPLACED"):
         return RpcError(CONFLICT, f"{device.name}: {e.message}", reason=e.refusal)
     if e.refusal is not None:
         return RpcError(UNAVAILABLE, f"{device.name}: {e.message}", reason=e.refusal)
