@@ -427,7 +427,7 @@ impl App for MessagesApp {
         "Messages: WhatsApp messages to the people in your owner's address book. They come from your owner's own account. Type a part of a \
 name, click the person, type the message; Take picture, From Notes and Film 10 s put a picture or a film with it; then SEND, and Yes, send. \
 Write only when your owner's instructions or a person ask for it, and say in it that you are the droid. You cannot see answers. Never send \
-the same message twice."
+the same message twice. The digits after a name are the end of the phone number: when you know the number, write only if they match."
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>) -> Hits<String> {

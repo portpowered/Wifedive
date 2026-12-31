@@ -185,15 +185,23 @@ fn writes(endpoint: &Value) -> bool {
     has(MESSAGING) && has(CONTACTS)
 }
 
-/// The people in the address book of `account`, each with the company, if there is one, and `of` after the name.
+/// The people in the address book of `account`, each with the company and the end of the phone number, if there are any,
+/// and `of` after the name.
 fn persons(book: &Value, account: &str, of: &str) -> Vec<Person> {
     let person = |contact: &Value| {
-        let [address, first, last, company] = ["uri", "firstName", "lastName", "companyName"].map(|field| text(&contact[field]));
+        let [address, first, last, company, ending] =
+            ["uri", "firstName", "lastName", "companyName", "phoneEnding"].map(|field| text(&contact[field]));
         let full = format!("{first} {last}").trim().to_owned();
         // One that the panel cannot draw would hide the person.
         let company = drawable(&company).unwrap_or_default();
         let name = [full, company].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
-        (!address.is_empty() && !name.is_empty()).then(|| Person { address, account: account.to_owned(), name: format!("{name}{of}") })
+        // An old number looks like the new one without it.
+        let ending = if ending.is_empty() { ending } else { format!(" ...{ending}") };
+        (!address.is_empty() && !name.is_empty()).then(|| Person {
+            address,
+            account: account.to_owned(),
+            name: format!("{name}{ending}{of}"),
+        })
     };
     book["contacts"].as_array().into_iter().flatten().filter_map(person).collect()
 }
@@ -326,12 +334,13 @@ mod tests {
     }
 
     #[test]
-    fn people_have_their_company_and_their_book_after_their_name() {
+    fn people_have_their_company_number_and_book_after_their_name() {
         let contact = |uri: &str, first: &str, last: &str, company: &str| json!({ "contactId": uri, "uri": uri, "firstName": first, "lastName": last, "companyName": company });
-        let book = json!({ "contacts": [
+        let mut book = json!({ "contacts": [
             contact("1", "Anna", "Lee", ""), contact("2", "Anna", "Lee", "Acme"), contact("3", "", "", "Pizza"), contact("", "No", "address", ""),
             contact("5", "", "", ""), contact("6", "Li", "", "\u{660e}"),
         ] });
+        book["contacts"][0]["phoneEnding"] = "0123".into();
         let names = |accounts: Vec<Value>| -> Vec<String> {
             let (home, _) = home(accounts, Ok(book.clone()));
             let people = answer(&home.people()).unwrap().unwrap().people;
@@ -339,11 +348,12 @@ mod tests {
         };
         assert_eq!(
             names(vec![account("a"), endpoint("lamp", &[])]),
-            ["Anna Lee at a 1", "Anna Lee, Acme at a 2", "Pizza at a 3", "Li at a 6"]
+            ["Anna Lee ...0123 at a 1", "Anna Lee, Acme at a 2", "Pizza at a 3", "Li at a 6"]
         );
         let mut other = account("b");
         other["name"]["value"] = "\u{674e}".into();
         let both = names(vec![account("a"), other]);
+        assert_eq!(both[4], "Anna Lee ...0123 (account 2) at b 1");
         assert_eq!((both[2].as_str(), both[6].as_str()), ("Pizza (My a) at a 3", "Pizza (account 2) at b 3"));
         assert_eq!(names(vec![]), Vec::<String>::new());
     }
