@@ -18,7 +18,7 @@ async fn saved_account_returns_voice() -> Result<(), Error> {
     tokio::time::timeout(Duration::from_secs(15), async move {
         let mut session = Session::start(profile::AccountVoice::new(private, config));
         assert!(matches!(session.next().await?, Event::Ready));
-        session.input.send(Input::Text("Say only the words: voice check.".into())).await.map_err(|_| Error::Disconnected)?;
+        session.input.send(Input::request("Say only the words: voice check.".into())).await.map_err(|_| Error::Disconnected)?;
         let mut samples = 0;
         let mut audible = false;
         loop {

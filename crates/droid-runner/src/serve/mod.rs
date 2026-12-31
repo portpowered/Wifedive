@@ -702,13 +702,18 @@ impl<'a> Run<'a> {
         if silent >= OFFLINE_AFTER {
             self.in_charge = false;
             self.hold(Hold::Offline, true);
+            self.retain_viewers(Some(Vec::new()));
         }
         Ok(())
     }
 
     fn follow(&mut self, directions: Directions, now: Duration) -> Result<(), End> {
-        let Directions { desired_state, tasks, viewer_offers, .. } = directions;
-        if !self.model.audio_only() && (!self.model.voice_agent() || self.called) {
+        let Directions { desired_state, tasks, viewer_offers, active_viewer_ids, .. } = directions;
+        let can_watch = desired_state != DesiredState::Ended
+            && !self.model.audio_only()
+            && (!self.model.voice_agent() || (self.called && active_viewer_ids.is_some()));
+        self.retain_viewers(if can_watch { active_viewer_ids } else { Some(Vec::new()) });
+        if can_watch {
             for offer in viewer_offers {
                 self.greet(offer);
             }
@@ -716,12 +721,12 @@ impl<'a> Run<'a> {
         let called_off = self.tasks.listed(&tasks);
         for task in called_off {
             self.journal.note(EventKind::TaskChanged, "A task was called off", Some(&task.id));
-            self.tell_called_off(task.number);
             if let Some(live) = &self.live {
                 live.slot.cancel_tasks();
                 live.app.controls().stop_because(CALLED_OFF);
                 live.app.hush(CALLED_OFF);
             }
+            self.tell_called_off(task.number);
         }
         match desired_state {
             DesiredState::Ended => return Err(End::new(ExitReason::UserStopped, "The session was stopped")),
@@ -803,6 +808,12 @@ impl<'a> Run<'a> {
         }
         self.returning = None;
         true
+    }
+
+    fn retain_viewers(&mut self, active: Option<Vec<String>>) {
+        if let Some(close) = self.viewers.retain_active(active) {
+            self.keeper.queue(move |_| close());
+        }
     }
 
     /// Answers somebody who wants to watch, on a thread: the relay may take its time.
@@ -1274,7 +1285,11 @@ impl<'a> Run<'a> {
 
     /// Says something to the model, if it is there.
     fn tell(&mut self, text: &str) -> bool {
-        let ok = self.call.say(text);
+        self.tell_at(text, None)
+    }
+
+    fn tell_at(&mut self, text: &str, requested: Option<Instant>) -> bool {
+        let ok = self.call.say(text, requested);
         self.records.trace().row("told", json!({ "text": self.traced(text), "ok": ok }));
         ok
     }
@@ -1319,7 +1334,7 @@ impl<'a> Run<'a> {
                 self.due.save_wanted.get_or_insert(now);
                 continue;
             }
-            if !self.tell(&line) {
+            if !self.tell_at(&line, Some(Instant::now())) {
                 return;
             }
             self.started(task.number, now);

@@ -107,6 +107,10 @@ impl VoiceDevice for Device {
         if self.shutdown.is_stopped() { None } else { self.slot.permit() }
     }
 
+    fn response_permit(&self, started: Instant) -> Option<u64> {
+        if self.shutdown.is_stopped() { None } else { self.slot.response_permit(started) }
+    }
+
     fn stop(&self) {
         if let Some(permit) = self.permit() {
             self.slot.while_permitted(permit, || {

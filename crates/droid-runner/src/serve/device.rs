@@ -173,6 +173,18 @@ impl State {
     }
 }
 
+struct Permission {
+    generation: u64,
+    since: Instant,
+}
+
+impl Permission {
+    fn revoke(&mut self) {
+        self.generation += 1;
+        self.since = Instant::now();
+    }
+}
+
 /// The device behind the panel: a robot, a camera and a speaker that stay the same for the panel
 /// while the open device behind them is replaced. While a [`Hold`] is on, moves are refused here, and
 /// sounds unless it [lets the device sound](Hold::silences), and nothing is sent; a stop always goes through.
@@ -183,7 +195,7 @@ pub struct DeviceSlot {
     state: Mutex<State>,
     /// Serialize a delegated button click with invalidation. The panel can ask for state
     /// while handling a click, so never hold the state lock across a click.
-    permission: Mutex<u64>,
+    permission: Mutex<Permission>,
     bounds: Bounds,
     step_bounds: Bounds,
     batch: Option<BatchLimits>,
@@ -201,7 +213,7 @@ impl DeviceSlot {
         let open = Open::new(device);
         let robot = Arc::clone(&open.robot);
         Arc::new(DeviceSlot {
-            permission: Mutex::new(0),
+            permission: Mutex::new(Permission { generation: 0, since: Instant::now() }),
             bounds: robot.bounds(),
             step_bounds: robot.step_bounds(),
             batch: robot.batch_limits(),
@@ -316,12 +328,17 @@ impl DeviceSlot {
     /// A task started before a hold cannot resume after handback.
     pub(super) fn permit(&self) -> Option<u64> {
         let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
-        self.held().is_none().then_some(*permit)
+        self.held().is_none().then_some(permit.generation)
+    }
+
+    pub(super) fn response_permit(&self, started: Instant) -> Option<u64> {
+        let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        (started > permit.since && self.held().is_none()).then_some(permit.generation)
     }
 
     pub(super) fn cancel_tasks(&self) {
         let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
-        *permit += 1;
+        permit.revoke();
         self.state().cancel();
     }
 
@@ -348,7 +365,7 @@ impl DeviceSlot {
 
     pub(super) fn voice_click(&self, token: u64, captured: Instant, action: impl FnOnce()) -> bool {
         let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
-        if *permit != token || self.held().is_some() || captured.elapsed() >= FRESH {
+        if permit.generation != token || self.held().is_some() || captured.elapsed() >= FRESH {
             return false;
         }
         {
@@ -372,7 +389,7 @@ impl DeviceSlot {
     /// Execute only a non-blocking panel action. The worker sending it checks holds again.
     pub(super) fn while_permitted(&self, token: u64, action: impl FnOnce()) -> bool {
         let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
-        if *permit != token || self.held().is_some() {
+        if permit.generation != token || self.held().is_some() {
             return false;
         }
         action();
@@ -386,7 +403,7 @@ impl DeviceSlot {
         let mut state = self.state();
         let was = state.holds.contains(&hold);
         if on && !was {
-            *permit += 1;
+            permit.revoke();
             state.cancel();
             state.holds.push(hold);
             // With the state locked: no key can start in between.
@@ -395,7 +412,9 @@ impl DeviceSlot {
             {
                 open.desk.hush();
             }
-        } else if !on {
+        } else if !on && was {
+            // Replies begun while the human had control are stale too.
+            permit.revoke();
             state.holds.retain(|h| *h != hold);
         }
         was != on

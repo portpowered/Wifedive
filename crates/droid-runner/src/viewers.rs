@@ -53,6 +53,8 @@ struct Watching {
 struct State {
     /// At most [`MAX_VIEWERS`].
     viewers: Vec<Viewer>,
+    /// The latest report also covers a worker that has yet to take its place.
+    active: Option<Vec<String>>,
     offers: u64,
     last_picture: Option<Instant>,
 }
@@ -94,6 +96,9 @@ impl Viewers {
 
     fn take_place<'a>(&'a self, id: &'a str) -> Result<Place<'a>, ViewerError> {
         let mut state = self.state();
+        if state.active.as_ref().is_some_and(|ids| !ids.iter().any(|active| active == id)) {
+            return Err(ViewerError::Gone);
+        }
         state.offers += 1;
         let offer = state.offers;
         if let Some(viewer) = state.viewers.iter_mut().find(|v| v.id == id) {
@@ -104,6 +109,17 @@ impl Viewers {
             return Err(ViewerError::Full);
         }
         Ok(Place { viewers: self, id, offer })
+    }
+
+    /// Revoke immediately, including unanswered offers. Remove the sessions
+    /// under the media lock, then let the keeper join their threads off the
+    /// device control loop. A late answer cannot reclaim a removed place.
+    pub(crate) fn retain_active(&self, active: Option<Vec<String>>) -> Option<impl FnOnce() + Send + use<>> {
+        let mut state = self.state();
+        let gone: Vec<_> =
+            state.viewers.extract_if(.., |v| active.as_ref().is_some_and(|ids| !ids.contains(&v.id))).filter_map(|v| v.watching).collect();
+        state.active = active;
+        (!gone.is_empty()).then_some(move || close(gone))
     }
 
     /// Lets viewer `id` go, watching or still being answered.
@@ -338,6 +354,30 @@ mod tests {
         let (session, _) = Answerer::answer_sdp(&relay, &sdp).unwrap_or_else(|e| unreachable!("{e}"));
         assert!(matches!(place.keep(session, VoicePlace::Camera), Err(ViewerError::Gone)));
         assert_eq!(viewers.state().viewers.len(), 0);
+    }
+
+    #[test]
+    fn a_report_revokes_active_pending_and_not_yet_started_connections() {
+        let fake = FakeTurnServer::spawn_tcp("user", "pass");
+        let relay = relay(&fake);
+        let viewers = Viewers::new(Some(relay.clone()));
+        let first = join(&viewers, &relay, "gone");
+        let remaining = join(&viewers, &relay, "remaining");
+        let frames = remaining.frames();
+        sees_picture(&viewers, &first.frames(), 60);
+        sees_picture(&viewers, &frames, 60);
+        let pending = viewers.take_place("pending").unwrap_or_else(|e| unreachable!("{e}"));
+        let finish = viewers.retain_active(Some(vec!["remaining".into()])).unwrap_or_else(|| unreachable!("a session to close"));
+        assert_eq!(viewers.count(), 1);
+        assert!(matches!(viewers.take_place("late"), Err(ViewerError::Gone)));
+        let (_viewer, sdp) = offer(&relay);
+        let (session, _) = Answerer::answer_sdp(&relay, &sdp).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(matches!(pending.keep(session, VoicePlace::Screen), Err(ViewerError::Gone)));
+        finish();
+        sees_picture(&viewers, &frames, 160);
+        let finish = viewers.retain_active(Some(Vec::new())).unwrap_or_else(|| unreachable!("last viewer"));
+        assert_eq!(viewers.count(), 0);
+        finish();
     }
 
     #[test]

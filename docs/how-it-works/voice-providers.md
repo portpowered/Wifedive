@@ -63,6 +63,12 @@ connection breaks. Check the effect before retrying an uncertain action.
   storage and permissions around these interfaces. It need not depend on
   the desktop worker or Cloud Run.
 
+A tool call carries the time of its originating user request through the host
+queue, provider acknowledgment and any follow-up tool results. A status update
+or greeting has no such authority. The host rejects stale work before checking
+arguments, then checks device permission again at each action. When one reply
+contains both a stop and a new task, it handles the stop first.
+
 ## Credentials and validation
 
 Desktop accepts the `xai-api-key` instance secret or the user's device-code

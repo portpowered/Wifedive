@@ -7,6 +7,7 @@ use crate::{
     delegate::Grok,
     surface::Surfaces,
 };
+use std::time::Instant;
 use tokio::sync::Mutex;
 
 type ResultFuture = BoxFuture<'static, Result<String, Error>>;
@@ -60,6 +61,7 @@ struct Pending {
 pub(super) struct Work {
     agent: Option<Agent>,
     pending: Option<Pending>,
+    cancelled_at: Option<Instant>,
     speech: bool,
     reconnecting: bool,
     ending: bool,
@@ -97,7 +99,10 @@ impl Work {
         true
     }
 
-    pub(super) fn submit(&mut self, id: String, arguments: &Value) -> Option<Input> {
+    pub(super) fn submit(&mut self, id: String, arguments: &Value, started: Option<Instant>) -> Option<Input> {
+        if started.is_none_or(|at| self.cancelled_at.is_some_and(|cutoff| at <= cutoff)) {
+            return Some(Input::ToolResult { id, output: json!({"ok":false,"error":"Expired request. Do not repeat."}), respond: false });
+        }
         let refused = |message| Input::ToolResult { id: id.clone(), output: json!({"ok":false,"error":message}), respond: true };
         let Some(agent) = &self.agent else { return Some(refused("The agent is disabled for this call.")) };
         if self.pending.is_some() {
@@ -112,6 +117,7 @@ impl Work {
     }
 
     pub(super) fn cancel(&mut self) -> Option<Input> {
+        self.cancelled_at = Some(Instant::now());
         let pending = self.pending.take()?;
         self.awaiting_speech = true;
         if let Some(brain) = self.agent.as_ref().and_then(|a| a.brain.clone()) {
@@ -142,4 +148,21 @@ impl Work {
         self.awaiting_speech = true;
         Input::ToolResult { id, output, respond: true }
     }
+}
+
+#[test]
+fn cancel_blocks_late_actions_including_the_acknowledgement_until_a_new_request() {
+    let agent = Agent::synthetic(Arc::new(|_| Box::pin(std::future::pending())));
+    let mut work = Work::new(Some(agent));
+    let args = json!({"task":"inspect"});
+    let old = Instant::now();
+    assert!(work.cancel().is_none());
+    for started in [None, Some(old)] {
+        assert!(matches!(work.submit("stale".into(), &args, started), Some(Input::ToolResult { respond: false, .. })));
+    }
+    assert!(!work.active());
+    let fresh = old + std::time::Duration::from_secs(5);
+    assert!(work.submit("fresh".into(), &args, Some(fresh)).is_none());
+    assert!(work.active());
+    assert!(matches!(work.cancel(), Some(Input::ToolResult { respond: false, .. })));
 }

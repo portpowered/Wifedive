@@ -3,7 +3,7 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portos_voice::grok::agent::{self, Output, Tools};
 use portos_voice::{Error, Input, MAX_TEXT_BYTES};
@@ -13,6 +13,11 @@ use serde_json::{Value, json};
 /// invalidates the current permit permanently, including across a quick handback.
 pub trait VoiceDevice: Send + Sync {
     fn permit(&self) -> Option<u64>;
+    /// Atomically check that control has been uninterrupted since the response
+    /// began and return the permit to validate at every device action.
+    fn response_permit(&self, _started: Instant) -> Option<u64> {
+        None
+    }
     /// Discard buffered playback when the user speaks over it.
     fn clear_audio(&self);
     /// None means the device could not play the greeting.
@@ -86,6 +91,7 @@ pub(super) struct Background {
     device: Arc<dyn VoiceDevice>,
     delegate: Delegate,
     job: Option<Job>,
+    accept_after: Option<Instant>,
 }
 
 pub(super) fn functions() -> [Value; 2] {
@@ -105,7 +111,11 @@ fn result(id: String, output: Value, respond: bool) -> Input {
 
 impl Background {
     pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
-        Self { device, delegate, job: None }
+        Self { device, delegate, job: None, accept_after: None }
+    }
+
+    pub(super) fn disclosed(&mut self) {
+        self.accept_after = Some(Instant::now());
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -127,6 +137,7 @@ impl Background {
     }
 
     pub(super) fn stop(&mut self) -> Option<Input> {
+        self.accept_after = Some(Instant::now());
         self.device.stop();
         self.cancel()
     }
@@ -136,6 +147,7 @@ impl Background {
         id: String,
         name: &str,
         args: &Value,
+        started: Option<Instant>,
         send: impl Fn(Input) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let reply = match (name, background) {
@@ -146,7 +158,7 @@ impl Background {
                 result(id, json!({"stop_requested":true}), true)
             }
             ("background_agent", Some(agent)) => {
-                let Some(reply) = agent.start(id, args) else { return Ok(()) };
+                let Some(reply) = agent.start(id, args, started) else { return Ok(()) };
                 reply
             }
             _ => result(id, json!({"error":"unknown tool"}), true),
@@ -155,8 +167,15 @@ impl Background {
     }
 
     /// No unbounded queue of commands. A new request must be made after a task is done.
-    pub(super) fn start(&mut self, id: String, arguments: &Value) -> Option<Input> {
+    fn start(&mut self, id: String, arguments: &Value, started: Option<Instant>) -> Option<Input> {
         let reject = |reason: &str| json!({"error":reason});
+        // response.done can arrive after cancellation or even after control
+        // has been handed back. Never give such a response a fresh permit.
+        let permit =
+            started.filter(|at| self.accept_after.is_some_and(|cutoff| *at > cutoff)).and_then(|at| self.device.response_permit(at));
+        let Some(permit) = permit else {
+            return Some(result(id, reject("The device is unavailable. Do not retry."), false));
+        };
         let task = arguments["task"]
             .as_str()
             .map(str::trim)
@@ -167,9 +186,6 @@ impl Background {
         if self.busy() {
             return Some(result(id, reject("A task is already running. Wait for its result."), false));
         }
-        let Some(permit) = self.device.permit() else {
-            return Some(result(id, reject("The device is unavailable. Do not retry."), false));
-        };
         let Some(tools) = self.device.tools(permit) else {
             return Some(result(id, reject("No device tools."), true));
         };

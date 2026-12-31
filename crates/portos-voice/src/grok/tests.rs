@@ -69,7 +69,7 @@ async fn duplex_audio_text_interruption_and_teardown() {
         let (mut session, mut peer) = connected().await;
         session.input.send(Input::Audio(vec![0, 1, 2, 3])).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap(), json!({"type":"input_audio_buffer.append","audio":"AAECAw=="}));
-        session.input.send(Input::Text("hi".into())).await.unwrap();
+        session.input.send(Input::request("hi".into())).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap()["item"]["content"][0]["text"], "hi");
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
         send(&mut peer, json!({"type":"response.created","response":{"id":"first"}})).await.unwrap();
@@ -104,12 +104,20 @@ async fn tools_execute_once_on_completed_responses_and_results_continue_the_turn
         let tool = json!({"type":"function_call","name":"jump","call_id":"job","arguments":"{}"});
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"cancelled","output":[tool]}})).await.unwrap();
+        let before = std::time::Instant::now();
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+        assert_eq!(session.next().await.unwrap(), Event::Speech(false));
         send(&mut peer, json!({"type":"response.created","response":{"id":"next"}})).await.unwrap();
         send(&mut peer, json!({"type":"response.output_audio_transcript.done","item_id":"item-1","transcript":"OK"})).await.unwrap();
         assert_eq!(session.next().await.unwrap(), Event::Transcript { item: Some("item-1".into()), assistant: true, text: "OK".into() });
+        let announced = std::time::Instant::now();
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[tool]}})).await.unwrap();
-        assert_eq!(session.next().await.unwrap(), Event::ToolCall { id: "job".into(), name: "jump".into(), arguments: json!({}) });
+        let Event::ToolCall { id, name, arguments, started: Some(started) } = session.next().await.unwrap() else {
+            unreachable!("missing tool start")
+        };
+        assert_eq!((id.as_str(), name.as_str(), arguments), ("job", "jump", json!({})));
+        assert!((before..=announced).contains(&started));
         session.input.send(Input::ToolResult { id: "job".into(), output: json!(true), respond: true }).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap()["item"], json!({"type":"function_call_output","call_id":"job","output":"true"}));
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
@@ -157,7 +165,7 @@ async fn stale_output_cannot_play_audio_or_release_a_different_responses_tool() 
 async fn text_racing_a_vad_response_defers_only_the_response_request() {
     timeout(WITHIN, async {
         let (session, mut peer) = connected().await;
-        session.input.send(Input::Text("hello".into())).await.unwrap();
+        session.input.send(Input::request("hello".into())).await.unwrap();
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
         send(&mut peer, json!({"type":"response.created","response":{"id":"auto"}})).await.unwrap();
@@ -174,4 +182,60 @@ async fn text_racing_a_vad_response_defers_only_the_response_request() {
 #[test]
 fn standalone_tls_uses_system_roots_and_an_explicit_provider() {
     assert!(matches!(connector(), Ok(Connector::Rustls(_))));
+}
+
+#[tokio::test]
+async fn delayed_replies_and_tool_continuations_cannot_renew_an_old_request() {
+    timeout(WITHIN, async {
+        let (mut session, mut peer) = connected().await;
+        let request = Instant::now();
+        session.input.send(Input::Text { text: "inspect".into(), requested: Some(request) }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        let cutoff = Instant::now();
+        let tool = |id: &str, name: &str| json!({"type":"function_call","call_id":id,"name":name,"arguments":"{}"});
+        let task = tool("task", "background_agent");
+        let stop = tool("stop", "stop_device");
+        send(&mut peer, json!({"type":"response.created","response":{"id":"first"}})).await.unwrap();
+        send(&mut peer, json!({"type":"response.output_item.done","item":task})).await.unwrap();
+        send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[task,stop]}})).await.unwrap();
+        for wanted in ["stop", "task"] {
+            let Event::ToolCall { id, started: Some(origin), .. } = session.next().await.unwrap() else { unreachable!("expected a tool") };
+            assert_eq!(id, wanted);
+            assert_eq!(origin, request);
+            assert!(origin <= cutoff);
+            session.input.send(Input::ToolResult { id, output: json!({}), respond: wanted == "stop" }).await.unwrap();
+            assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        }
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        send(&mut peer, json!({"type":"response.created","response":{"id":"second"}})).await.unwrap();
+        let late = tool("late", "background_agent");
+        send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[late]}})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(),Event::ToolCall{started:Some(origin),..} if origin==request));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_notification_cannot_authorize_work_and_duplicate_starts_cannot_undo_interruption() {
+    let (tx, mut rx) = mpsc::channel(8);
+    let mut state = State::default();
+    state.input(Input::Text { text: "A person took over.".into(), requested: None }).unwrap();
+    state.requested = state.create.take();
+    let call = json!({"type":"function_call","call_id":"id","name":"background_agent","arguments":"{}"});
+    for event in [
+        json!({"type":"response.created","response":{"id":"notice"}}),
+        json!({"type":"response.done","response":{"id":"notice","status":"completed","output":[call]}}),
+        json!({"type":"response.created","response":{"id":"talk"}}),
+        json!({"type":"input_audio_buffer.speech_started"}),
+        json!({"type":"response.created","response":{"id":"talk"}}),
+        json!({"type":"response.done","response":{"id":"talk","status":"completed","output":[{"type":"function_call","name":"end_call","arguments":"{}","call_id":"replay"}]}}),
+    ] {
+        state.handle(&event, &tx).await.unwrap();
+    }
+    assert!(matches!(rx.try_recv().unwrap(), Event::ToolCall { started: None, .. }));
+    assert_eq!(rx.try_recv().unwrap(), Event::Speech(true));
+    assert_eq!(rx.try_recv().unwrap(), Event::Clear);
+    assert!(rx.try_recv().is_err());
 }

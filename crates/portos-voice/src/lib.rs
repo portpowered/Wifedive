@@ -14,7 +14,12 @@ pub const MAX_TEXT_BYTES: usize = 65_536;
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Audio(Vec<u8>),
-    Text(String),
+    Text {
+        text: String,
+        /// When the host received the request, before any queuing. None for
+        /// status updates and other text that must not authorize new work.
+        requested: Option<std::time::Instant>,
+    },
     ToolResult {
         id: String,
         output: Value,
@@ -25,6 +30,14 @@ pub enum Input {
         item: String,
         played_ms: u64,
     },
+}
+
+impl Input {
+    /// A fresh request from a user.
+    #[must_use]
+    pub fn request(text: String) -> Self {
+        Self::Text { text, requested: Some(std::time::Instant::now()) }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -49,6 +62,9 @@ pub enum Event {
         text: String,
     },
     ToolCall {
+        /// Origin of the user turn, preserved across tool results. Hosts can
+        /// reject calls that were in flight when the user withdrew permission.
+        started: Option<std::time::Instant>,
         id: String,
         name: String,
         arguments: Value,

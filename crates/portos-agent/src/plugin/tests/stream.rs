@@ -25,7 +25,8 @@ impl Provider for Local {
         events.send(Output::Ready).await.map_err(|_| Error::Disconnected)?;
         while let Some(input) = inputs.recv().await {
             let event = match input {
-                Input::Text(text) if text == "delegate" => Output::ToolCall {
+                Input::Text { text, .. } if text == "delegate" => Output::ToolCall {
+                    started: Some(std::time::Instant::now()),
                     id: "work-id".into(),
                     name: "background_agent".into(),
                     arguments: json!({"task":"observe a counter"}),
@@ -35,7 +36,7 @@ impl Provider for Local {
                     assert!(respond);
                     Output::Transcript { item: None, assistant: true, text: output["answer"].as_str().unwrap().to_string() }
                 }
-                Input::Text(text) => Output::Transcript { item: None, assistant: true, text },
+                Input::Text { text, .. } => Output::Transcript { item: None, assistant: true, text },
                 Input::Audio(pcm) => Output::Audio { item: Some("item".into()), pcm },
                 Input::Truncate { .. } => return Err(Error::InvalidInput),
             };
@@ -301,9 +302,19 @@ struct Terminal {
 impl Provider for Terminal {
     async fn run(self, mut inputs: mpsc::Receiver<Input>, events: mpsc::Sender<Output>) -> Result<(), Error> {
         events.send(Output::Ready).await.map_err(|_| Error::Disconnected)?;
-        let task = Output::ToolCall { id: "act".into(), name: "background_agent".into(), arguments: json!({"task":"change one field"}) };
+        let task = Output::ToolCall {
+            started: Some(std::time::Instant::now()),
+            id: "act".into(),
+            name: "background_agent".into(),
+            arguments: json!({"task":"change one field"}),
+        };
         if self.end {
-            let end = Output::ToolCall { id: "end".into(), name: "end_call".into(), arguments: json!({}) };
+            let end = Output::ToolCall {
+                started: Some(std::time::Instant::now()),
+                id: "end".into(),
+                name: "end_call".into(),
+                arguments: json!({}),
+            };
             events.send(end).await.map_err(|_| Error::Disconnected)?;
         }
         events.send(task).await.map_err(|_| Error::Disconnected)?;

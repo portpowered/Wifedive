@@ -183,7 +183,9 @@ before reopening it. Independently installed and edited copies stay yours
 to update.
 
 To interrupt work, ask the droid to cancel the task. Hanging up also
-cancels pending work. If a request may have reached a device, inspect
+cancels pending work. A delayed reply or an acknowledgment of cancellation
+cannot restart a task. Give the droid a fresh request to begin again.
+If a request may have reached a device, inspect
 its state before trying it again. The local **Grok Voice** usage estimate
 counts completed calls in the UTC month they ended. It excludes time
 spent reconnecting. It can miss time if the process stops unexpectedly.

@@ -160,6 +160,10 @@ struct Call {
 
 impl ModelCall for Call {
     fn say(&self, text: &str) -> Result<(), ModelError> {
+        self.say_with_origin(text, Some(Instant::now()))
+    }
+
+    fn say_with_origin(&self, text: &str, requested: Option<Instant>) -> Result<(), ModelError> {
         let status = self.state.borrow();
         if self.stop.is_stopped() || status.hanging_up || status.call.ended.is_some() {
             return Err(ModelError::Ended);
@@ -167,7 +171,7 @@ impl ModelCall for Call {
         if text.trim().is_empty() || text.len() > portos_voice::MAX_TEXT_BYTES {
             return Err(ModelError::Setup("Invalid voice input".into()));
         }
-        self.input.try_send(Input::Text(text.into())).map_err(|e| match e {
+        self.input.try_send(Input::Text { text: text.into(), requested }).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => ModelError::Unavailable("The call is behind".into()),
             mpsc::error::TrySendError::Closed(_) => ModelError::Ended,
         })
@@ -373,7 +377,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
     let mut greeting = Greeting::for_visit(setup.greeting.take());
     let mut item_id = None;
     let mut prior_item = None;
-    enqueue(&session.input, Input::Text(greeting.prompt()))?;
+    enqueue(&session.input, Input::Text { text: greeting.prompt(), requested: None })?;
     let mut playback = Playback::default();
     let mut audible = false;
     loop {
@@ -420,7 +424,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                 if playback.through.is_some_and(|end| now.duration_since(end) >= timing.quiet) {
                     match greeting.finished() {
                         Verdict::Ask(text) => {
-                            enqueue(&session.input, Input::Text(text))?;
+                            enqueue(&session.input, Input::Text {text, requested: None})?;
                             prior_item = item_id.take();
                             playback = Playback::default();
                             audible = false;
@@ -455,6 +459,9 @@ async fn talk(
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let input = session.input.clone();
     let send = |message| enqueue(&input, message);
+    if let Some(agent) = &mut background {
+        agent.disclosed();
+    }
     let mut microphone = Microphone::new(setup.hears.take(), Instant::now());
     // Throw away every sample that arrived before confirmed disclosure.
     microphone.frames(Instant::now(), true, |_| {});
@@ -480,13 +487,13 @@ async fn talk(
                 }
                 Event::TranscriptDelta(_) => {}
                 Event::Transcript { .. } => state.send_modify(|s| s.call.speech += 1),
-                Event::ToolCall { id, name, arguments } => {
+                Event::ToolCall { id, name, arguments, started } => {
                     if name == "end_call" {
                         goodbye = Some(Instant::now());
                         let _ = send(hangup(&mut background, &mut setup, state, id, &arguments));
                     } else {
                         let was_busy = background.as_ref().is_some_and(Background::busy);
-                        Background::handle(&mut background, id, &name, &arguments, send)?;
+                        Background::handle(&mut background, id, &name, &arguments, started, send)?;
                         state.send_modify(|s| {
                             s.call.thinking = background.as_ref().is_some_and(Background::busy);
                             s.call.actions += u64::from(!was_busy && s.call.thinking);

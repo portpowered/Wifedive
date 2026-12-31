@@ -143,13 +143,16 @@ impl Call {
                     }
                 }
             }
-            if self.state.create && !self.state.active && self.state.pending.is_empty() {
+            if !self.state.active
+                && self.state.pending.is_empty()
+                && let Some(origin) = self.state.create.take()
+            {
                 send(&mut stream, json!({"type":"response.create"})).await?;
                 if self.returning_result {
                     acknowledge_by = Some(tokio::time::Instant::now() + WITHIN);
                 }
                 self.state.active = true;
-                self.state.create = false;
+                self.state.requested = Some(origin);
             }
         }
     }
@@ -159,6 +162,7 @@ impl Call {
         // promote a partial call or repeat a response.create after a drop.
         self.state = State {
             delivered: std::mem::take(&mut self.state.delivered),
+            announced: std::mem::take(&mut self.state.announced),
             pending: std::mem::take(&mut self.state.pending),
             phase: Phase::Finished,
             ..State::default()
@@ -301,7 +305,10 @@ mod tests {
             let (mut session, mut peer, mut rx) = first(config.clone()).await;
             let call = json!({"type":"function_call","name":"jump","arguments":"{}","call_id":"job"});
             send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[call]}})).await.unwrap();
-            assert_eq!(session.next().await.unwrap(), Event::ToolCall { id: "job".into(), name: "jump".into(), arguments: json!({}) });
+            assert_eq!(
+                session.next().await.unwrap(),
+                Event::ToolCall { started: None, id: "job".into(), name: "jump".into(), arguments: json!({}) }
+            );
             drop(peer);
             assert_eq!(session.next().await.unwrap(), Event::Clear);
             assert_eq!(session.next().await.unwrap(), Event::Speech(false));
@@ -335,7 +342,7 @@ mod tests {
             let (_, mut peer) = rx.recv().await.unwrap();
             assert_eq!(receive(&mut peer).await.unwrap(), update(&config));
             send(&mut peer, json!({"type":"session.updated"})).await.unwrap();
-            session.input.send(Input::Text("new question".into())).await.unwrap();
+            session.input.send(Input::request("new question".into())).await.unwrap();
             assert_eq!(receive(&mut peer).await.unwrap()["item"]["content"][0]["text"], "new question");
         })
         .await

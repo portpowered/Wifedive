@@ -935,6 +935,9 @@ even if a different voice is selected. Both forward the corresponding
 `portos agent` exit code. Use `--home PATH` to select a profile. The local
 Mac app built with `--grok` defaults to `~/.portos-grok` when `PORTOS_HOME`
 is unset. This command uses the droid's [local app grants](agent-avatar.md#grok-voice).
+In a Grok call, ask the droid to cancel the task or use **Stop** to hang up.
+A completed action can still have taken effect. Check the device or app before
+asking the droid to repeat it.
 The Skydive application and display sessions below have separate controls.
 
 On macOS, startup checks the installed droid against the bundled copy.

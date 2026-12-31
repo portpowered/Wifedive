@@ -114,7 +114,7 @@ impl Visit {
             before(rig);
         });
         let events = take.recv_timeout(DEADLINE).unwrap();
-        assert!(matches!(messages.recv_timeout(DEADLINE).unwrap(), Input::Text(t) if t.contains(GREETING)));
+        assert!(matches!(messages.recv_timeout(DEADLINE).unwrap(), Input::Text {text:t,..} if t.contains(GREETING)));
         Self { rig, events, messages, heard, ticks, mic }
     }
 
@@ -122,7 +122,7 @@ impl Visit {
         self.send(Event::Audio { item: Some("intro".into()), pcm: 600i16.to_le_bytes().repeat(3200) });
         self.send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         self.rig.ready();
-        assert!(matches!(self.messages.recv_timeout(DEADLINE).unwrap(), Input::Text(t) if t.contains(TASK)));
+        assert!(matches!(self.messages.recv_timeout(DEADLINE).unwrap(), Input::Text {text:t,..} if t.contains(TASK)));
         if self.mic.lock().unwrap().is_some() {
             assert!(self.rig.device.hear(&[500; 4800]));
             until("open microphone", || self.heard.load(Ordering::Relaxed) > 0);
@@ -138,7 +138,15 @@ impl Visit {
     }
 
     fn tool(&self, id: &str, name: &str, arguments: Value) {
-        self.send(Event::ToolCall { id: id.into(), name: name.into(), arguments });
+        self.send(Event::ToolCall { id: id.into(), name: name.into(), arguments, started: Some(Instant::now()) });
+    }
+
+    fn late(&self, started: Option<Instant>) {
+        for arguments in [json!({"task":"inspect"}), json!({})] {
+            self.send(Event::ToolCall { id: "late".into(), name: "background_agent".into(), arguments, started });
+            let (answer, respond) = self.result("late");
+            assert!(!respond && answer["error"].is_string());
+        }
     }
 
     fn result(&self, wanted: &str) -> (Value, bool) {
@@ -352,15 +360,20 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     assert!(!visit.result("duplicate").1);
     visit.rig.pass(20 * SECOND);
     assert!(!visit.rig.over(), "no silence timeout during bounded work");
+    let before = Instant::now();
     visit.rig.port_os.want(DesiredState::Paused);
     visit.rig.pass(3 * SECOND);
     assert_eq!(visit.rig.port_os.status(), Some(RunStatus::Paused));
     assert!(!visit.result("old").1);
+    let during = Instant::now();
     visit.ask("held", "do something now");
     assert!(!visit.result("held").1);
     visit.rig.port_os.want(DesiredState::Running);
     visit.rig.pass(3 * SECOND);
     visit.rig.ready();
+    visit.late(Some(before));
+    visit.late(Some(during));
+    visit.late(None);
     visit.ask("fresh", "inspect");
     assert_eq!(visit.result("fresh"), (json!({"result":"New observation"}), true));
     let rig = visit.finish();
@@ -430,6 +443,13 @@ fn a_viewer_that_takes_the_voice_gets_the_camera_and_agent_only() {
     visit.send(Event::Audio { item: Some("greeting".into()), pcm });
     until("the page to play the voice", || sound.try_iter().any(|a| a.pcm.iter().any(|s| s.unsigned_abs() > 1000)));
     assert!(visit.rig.device.streamed().iter().all(|s| s.unsigned_abs() < 1000));
+    // Keep the peer alive. Server-side revocation must be enough to
+    // restore the device speaker without waiting for RTC loss detection.
+    visit.rig.port_os.close_viewer("page");
+    visit.rig.pass(3 * SECOND);
+    visit.send(Event::Audio { item: Some("local".into()), pcm: 4200i16.to_le_bytes().repeat(8000) });
+    until("voice restored to the device", || visit.rig.device.streamed().iter().any(|s| s.unsigned_abs() > 3000));
+    drop(page);
     visit.ask("refuse", "Check the camera");
     let (error, respond) = visit.result("refuse");
     assert!(respond && error["retry"] == false && error["error"] == Error::AgentRefused.to_string());
@@ -474,6 +494,7 @@ fn a_cancelled_task_or_frozen_camera_discards_the_pending_agent_request() {
         visit.greet();
         visit.ask("wait", "Review the camera");
         wait.recv_timeout(DEADLINE).unwrap();
+        let before = Instant::now();
         if freeze {
             visit.rig.device.freeze();
         } else {
@@ -485,7 +506,10 @@ fn a_cancelled_task_or_frozen_camera_discards_the_pending_agent_request() {
             visit.ask("again", "Look again");
             assert!(!visit.result("again").1);
             visit.rig.device.thaw();
+            visit.rig.pass(3 * SECOND);
+            visit.rig.ready();
         }
+        visit.late(Some(before));
         let rig = visit.finish();
         assert_eq!((rig.moves(), rig.device.count("start")), (0, 0));
     }
@@ -564,7 +588,7 @@ fn the_transcript_and_queued_greeting_alone_cannot_open_the_camera_or_microphone
     assert!(!visit.result("playing").1);
     assert_eq!(visit.ticks.load(Ordering::Relaxed), 0, "no microphone before the speaker drains");
     visit.rig.ready();
-    assert!(matches!(visit.messages.recv_timeout(DEADLINE).unwrap(), Input::Text(t) if t.contains(TASK)));
+    assert!(matches!(visit.messages.recv_timeout(DEADLINE).unwrap(), Input::Text {text:t,..} if t.contains(TASK)));
     until("microphone ticks", || visit.ticks.load(Ordering::Relaxed) >= 4);
     assert_eq!(visit.heard.load(Ordering::Relaxed), 0, "the pre-greeting microphone buffer was discarded");
     visit.ask("after", TASK);

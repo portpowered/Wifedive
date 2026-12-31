@@ -291,14 +291,20 @@ tool, arbitrary panel access, macros or access to other endpoints.
   movement is sent until the agent inspects a new picture and requests a step. Each step
   uses one panel button with the normal device limits. On shutdown the runner can dock only
   a vacuum this visit tried to drive, unless a person has since taken it over.
-- A stop request, interruption, takeover or camera hold cancels the task. The voice can also
+- A stop request, interruption, takeover or camera hold cancels the task. After handback
+  or recovery, a new user request is required. Queued replies and automatic notifications
+  cannot give a cancelled task control again. The voice can also
   call `stop_device` directly. A lost movement reply triggers a stop. Later tasks in the
   same visit cannot move the device.
 
 Choosing `GROK_AGENT` includes fixed-camera talkback. With `RELAY_CREDENTIALS`, an authorized
 viewer receives the plain camera picture and the assistant's voice after disclosure. Selecting a
 screen for sound silences the device while that screen is connected. The viewer gets no microphone
-audio.
+audio. A Grok visit requires the report response to include `activeViewerIds`, with
+both pending offers and connected viewers. On each report the runner immediately
+detaches anyone missing from that list, even if the relay connection stays open.
+Loss of contact with Port OS and ending a visit also disconnect viewers. Servers
+that omit the list still support earlier GPT visits.
 
 ## The agent's folder
 

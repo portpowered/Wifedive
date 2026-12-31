@@ -73,6 +73,7 @@ impl Run<'_> {
     /// Ends the run and reports it.
     pub(super) fn finish(&mut self, end: &End) -> Exit {
         self.told_to_stop();
+        self.retain_viewers(Some(Vec::new()));
         self.say_status(RunStatus::Stopping);
         if let Some(reporter) = &self.reporter {
             // Nobody acts on the answers any more.

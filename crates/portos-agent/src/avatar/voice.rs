@@ -62,7 +62,7 @@ impl Socket {
                     let v: Value = serde_json::from_str(&text).map_err(|_| Error::InvalidInput)?;
                     let string = |key: &str| v[key].as_str().map(str::to_owned).ok_or(Error::InvalidInput);
                     return match v["type"].as_str() {
-                        Some("text") => Ok(Some(Input::Text(string("text")?))),
+                        Some("text") => Ok(Some(Input::request(string("text")?))),
                         Some("truncate") => Ok(Some(Input::Truncate {
                             item: string("item")?,
                             played_ms: v["played_ms"].as_u64().ok_or(Error::InvalidInput)?,

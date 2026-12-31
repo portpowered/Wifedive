@@ -134,6 +134,14 @@ pub trait ModelCall: Send {
     /// [`ModelError::Ended`] once the call is over, [`ModelError::Unavailable`] when it cannot take
     /// the text now.
     fn say(&self, text: &str) -> Result<(), ModelError>;
+    /// Retain the original request time across host queues. A notification
+    /// without a user request may prompt speech but cannot delegate actions.
+    ///
+    /// # Errors
+    /// As for [`Self::say`].
+    fn say_with_origin(&self, text: &str, _requested: Option<std::time::Instant>) -> Result<(), ModelError> {
+        self.say(text)
+    }
     /// How the call is doing.
     fn state(&self) -> CallState;
     /// Ends the call and lets its memory folder go.

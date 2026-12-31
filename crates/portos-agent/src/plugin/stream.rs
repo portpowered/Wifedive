@@ -252,13 +252,13 @@ async fn relay(
         }
         Output::Transcript { assistant: true, text, .. } => json!({"type":"transcript_done","text":text}),
         Output::Transcript { assistant: false, .. } => return Ok(Some(Update::Activity)),
-        Output::ToolCall { id, name, arguments } => {
+        Output::ToolCall { id, name, arguments, started } => {
             if !work.accepting(&name) {
                 enqueue(call, Input::ToolResult { id, output: json!({"ok":false,"error":"The call is ending."}), respond: false })?;
                 return Ok(None);
             }
             if name == "background_agent" {
-                if let Some(refused) = work.submit(id, &arguments) {
+                if let Some(refused) = work.submit(id, &arguments, started) {
                     enqueue(call, refused)?;
                 }
                 return Ok(Some(Update::Working(work.active())));

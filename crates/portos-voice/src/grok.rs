@@ -4,8 +4,8 @@ use super::{Error, Event, Input, Provider, SAMPLE_RATE};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
@@ -245,17 +245,26 @@ enum Phase {
     Finished,
 }
 
+/// A notice can solicit speech, but only a fresh user turn allows new
+/// delegated work. Acknowledgements and result continuations keep that turn.
+#[derive(Clone, Copy, Default)]
+struct Origin(Option<Instant>);
+
 #[derive(Default)]
 struct State {
     active: bool,
-    create: bool,
+    create: Option<Origin>,
+    requested: Option<Origin>,
+    spoken: Option<Instant>,
+    announced: HashSet<String>,
     response: Option<String>,
     phase: Phase,
+    started: Option<Instant>,
     // Multiple event types can report the same call. Wait for successful
     // response completion and only execute each call id once.
     calls: Vec<Value>,
     delivered: HashSet<String>,
-    pending: HashSet<String>,
+    pending: HashMap<String, Origin>,
 }
 
 impl State {
@@ -264,16 +273,19 @@ impl State {
             Input::Audio(pcm) if !pcm.is_empty() && pcm.len() <= 96_000 && pcm.len().is_multiple_of(2) => {
                 Ok(json!({"type":"input_audio_buffer.append","audio":STANDARD.encode(pcm)}))
             }
-            Input::Text(text) if !text.trim().is_empty() && text.len() <= super::MAX_TEXT_BYTES => {
-                self.create = true;
+            Input::Text { text, requested } if !text.trim().is_empty() && text.len() <= super::MAX_TEXT_BYTES => {
+                self.request(Origin(requested));
                 Ok(
                     json!({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}),
                 )
             }
-            Input::ToolResult { id, output, respond } if self.pending.remove(&id) => {
+            Input::ToolResult { id, output, respond } => {
+                let origin = self.pending.remove(&id).ok_or(Error::InvalidInput)?;
                 // A quiet tool (for example a gesture) may finish after a
                 // spoken task in the same response. Preserve that reply.
-                self.create |= respond;
+                if respond {
+                    self.request(origin);
+                }
                 Ok(
                     json!({"type":"conversation.item.create","item":{"type":"function_call_output","call_id":id,"output":output.to_string()}}),
                 )
@@ -283,6 +295,16 @@ impl State {
             }
             _ => Err(Error::InvalidInput),
         }
+    }
+
+    fn request(&mut self, origin: Origin) {
+        // Several inputs can share a reply. A later one must not renew a
+        // cancelled turn that was waiting for a tool result or an active reply.
+        self.create = Some(match (self.create, origin) {
+            (Some(Origin(Some(a))), Origin(Some(b))) => Origin(Some(a.min(b))),
+            (Some(Origin(Some(a))), Origin(None)) => Origin(Some(a)),
+            _ => origin,
+        });
     }
 
     fn collect(&mut self, item: &Value) -> Result<(), Error> {
@@ -298,6 +320,7 @@ impl State {
 
     async fn finish(&mut self, response: &Value, events: &mpsc::Sender<Event>) -> Result<(), Error> {
         self.active = false;
+        let started = self.started.take();
         let interrupted = self.phase == Phase::Interrupted;
         self.phase = Phase::Finished;
         if interrupted || matches!(response["status"].as_str(), Some("cancelled" | "canceled")) {
@@ -310,6 +333,13 @@ impl State {
         for item in response["output"].as_array().into_iter().flatten().filter(|i| i["type"] == "function_call") {
             self.collect(item)?;
         }
+        // A turn may include both a request for work and a stop. Deliver
+        // controls first, before the host can poll a new delegate.
+        self.calls.sort_by_key(|item| match item["name"].as_str() {
+            Some("end_call") => 0,
+            Some("stop_device" | "cancel_task") => 1,
+            _ => 2,
+        });
         for item in self.calls.drain(..) {
             let id = item["call_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).ok_or(Error::Protocol)?.to_owned();
             if self.delivered.len() >= 4096 || self.pending.len() >= 128 {
@@ -323,8 +353,8 @@ impl State {
             if !arguments.is_object() {
                 return Err(Error::Protocol);
             }
-            self.pending.insert(id.clone());
-            emit(events, Event::ToolCall { id, name, arguments }).await?;
+            self.pending.insert(id.clone(), Origin(started));
+            emit(events, Event::ToolCall { id, name, arguments, started }).await?;
         }
         Ok(())
     }
@@ -345,14 +375,25 @@ impl State {
                 let message = e["error"]["message"].as_str().or_else(|| e["error"].as_str()).unwrap_or_default();
                 if message.starts_with("Conversation already has an active response in progress:") {
                     self.active = true;
-                    self.create = true;
+                    let retry = self.requested.take().unwrap_or(Origin(self.started));
+                    self.request(retry);
                     return Ok(());
                 }
                 return Err(Error::Refused);
             }
             "response.created" => {
+                if let Some(id) = response {
+                    if id.len() > 256 || self.announced.len() >= 4096 {
+                        return Err(Error::Protocol);
+                    }
+                    if !self.announced.insert(id.into()) {
+                        return Ok(());
+                    }
+                }
                 self.calls.clear();
                 self.phase = Phase::Playing;
+                let spoken = self.spoken.take();
+                self.started = self.requested.take().map_or(spoken, |origin| origin.0);
                 self.response = response.map(str::to_owned);
                 self.active = true;
                 return Ok(());
@@ -367,7 +408,10 @@ impl State {
                 emit(events, Event::Speech(true)).await?;
                 Event::Clear
             }
-            "input_audio_buffer.speech_stopped" => Event::Speech(false),
+            "input_audio_buffer.speech_stopped" => {
+                self.spoken = Some(Instant::now());
+                Event::Speech(false)
+            }
             "response.output_audio.delta" | "response.audio.delta" => {
                 let delta = e["delta"].as_str().or_else(|| e["data"].as_str()).ok_or(Error::Protocol)?;
                 let pcm = STANDARD.decode(delta).map_err(|_| Error::Protocol)?;

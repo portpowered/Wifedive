@@ -112,6 +112,13 @@ impl ScriptedPortOs {
         lock(&self.0).offers.push(ViewerOffer { viewer_id: viewer.into(), offer_sdp: sdp.into(), voice });
     }
 
+    /// Withdraw a viewer without closing its RTC connection.
+    pub fn close_viewer(&self, viewer: &str) {
+        let mut script = lock(&self.0);
+        script.offers.retain(|offer| offer.viewer_id != viewer);
+        script.answers.remove(viewer);
+    }
+
     /// What the runner answered `viewer`.
     #[must_use]
     pub fn answer(&self, viewer: &str) -> Option<String> {
@@ -199,6 +206,7 @@ impl ControlPlane for ScriptedPortOs {
             desired_state: script.desired,
             tasks: script.tasks.clone(),
             viewer_offers: script.offers.clone(),
+            active_viewer_ids: Some(script.offers.iter().map(|o| &o.viewer_id).chain(script.answers.keys()).cloned().collect()),
             lease_until: None,
         })
     }

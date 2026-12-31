@@ -355,9 +355,9 @@ mod audio_only {
     fn a_provider_hears_the_device_plays_its_voice_and_hangs_up_without_a_second_call() {
         let (mut rig, mut inputs, events) = direct();
         greet(&rig, &events);
-        let is_text = |i: &Input| matches!(i, Input::Text(_));
-        assert!(matches!(next(&mut inputs, is_text), Input::Text(t) if t.contains(GREETING)));
-        assert!(matches!(next(&mut inputs, is_text), Input::Text(t) if t.contains("greet the visitor")));
+        let is_text = |i: &Input| matches!(i, Input::Text { .. });
+        assert!(matches!(next(&mut inputs, is_text), Input::Text {text:t,..} if t.contains(GREETING)));
+        assert!(matches!(next(&mut inputs, is_text), Input::Text {text:t,..} if t.contains("greet the visitor")));
         assert!(rig.device.hear(&vec![6000; 48_000]));
         let mic = next(&mut inputs, |i| matches!(i, Input::Audio(pcm) if pcm.iter().any(|b| *b != 0)));
         assert!(matches!(mic, Input::Audio(pcm) if pcm.len() == 640 && pcm.ends_with(&6000i16.to_le_bytes())));
@@ -366,7 +366,7 @@ mod audio_only {
         say(Event::Speech(false));
         say(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         say(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) });
-        say(Event::ToolCall { id: "hangup".into(), name: "end_call".into(), arguments: json!({"note":"Said hello"}) });
+        say(Event::ToolCall { started: None, id: "hangup".into(), name: "end_call".into(), arguments: json!({"note":"Said hello"}) });
         let result = next(&mut inputs, |i| matches!(i, Input::ToolResult { .. }));
         assert!(matches!(result, Input::ToolResult {id, respond:false, ..} if id == "hangup"));
         rig.ends_in_real_time(ExitReason::AgentFinished);
@@ -388,14 +388,19 @@ mod audio_only {
         events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
         for name in ["background_agent", "view_camera", "move_device", "stop_device"] {
             events
-                .blocking_send(Event::ToolCall { id: name.into(), name: name.into(), arguments: json!({"task":"look and move"}) })
+                .blocking_send(Event::ToolCall {
+                    started: None,
+                    id: name.into(),
+                    name: name.into(),
+                    arguments: json!({"task":"look and move"}),
+                })
                 .unwrap();
             assert_eq!(
                 next(&mut inputs, |i| matches!(i, Input::ToolResult { .. })),
                 Input::ToolResult { id: name.into(), output: json!({"error":"unknown tool"}), respond: true }
             );
         }
-        events.blocking_send(Event::ToolCall { id: "bye".into(), name: "end_call".into(), arguments: json!({}) }).unwrap();
+        events.blocking_send(Event::ToolCall { started: None, id: "bye".into(), name: "end_call".into(), arguments: json!({}) }).unwrap();
         rig.ends_in_real_time(ExitReason::AgentFinished);
         assert_eq!((rig.moves(), rig.device.count("start"), rig.device.count("home")), (0, 0, 0));
     }
@@ -405,7 +410,7 @@ mod audio_only {
         for enabled in [false, true] {
             let (mut rig, mut inputs, events) = direct_with(enabled, |_| {});
             events.blocking_send(Event::Ready).unwrap();
-            next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains(GREETING)));
+            next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains(GREETING)));
             events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();
             events.blocking_send(Event::Audio { item: Some("intro".into()), pcm: 4000i16.to_le_bytes().repeat(3200) }).unwrap();
             rig.ends_in_real_time(ExitReason::ModelRefused);
@@ -419,12 +424,14 @@ mod audio_only {
     fn a_voice_hangup_survives_a_closed_microphone_and_no_acknowledgement() {
         let (mut rig, mut inputs, events) = direct();
         greet(&rig, &events);
-        next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains("greet the visitor")));
+        next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains("greet the visitor")));
         // The provider stopped reading. Its last audio and end_call may still be in flight.
         drop(inputs);
         events.blocking_send(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) }).unwrap();
         until("the last words", || loudest(&rig) > 3000);
-        events.blocking_send(Event::ToolCall { id: "bye".into(), name: "end_call".into(), arguments: json!({"note":"Bye"}) }).unwrap();
+        events
+            .blocking_send(Event::ToolCall { started: None, id: "bye".into(), name: "end_call".into(), arguments: json!({"note":"Bye"}) })
+            .unwrap();
         drop(events);
         rig.ends_in_real_time(ExitReason::AgentFinished);
         assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Bye"));
@@ -434,13 +441,13 @@ mod audio_only {
     fn a_voice_task_too_long_with_its_prefix_is_dropped_once_and_the_next_arrives() {
         let (mut rig, mut inputs, events) = direct();
         greet(&rig, &events);
-        next(&mut inputs, |i| matches!(i, Input::Text(t) if t.contains("greet the visitor")));
+        next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains("greet the visitor")));
         rig.port_os.ask("long", &"x".repeat(portos_voice::MAX_TEXT_BYTES));
         rig.port_os.ask("short", "ask their name");
         rig.pass(3 * SECOND);
-        let told = next(&mut inputs, |i| matches!(i, Input::Text(_)));
-        assert_eq!(told, Input::Text("Task 3: ask their name".into()));
-        events.blocking_send(Event::ToolCall { id: "bye".into(), name: "end_call".into(), arguments: json!({}) }).unwrap();
+        let told = next(&mut inputs, |i| matches!(i, Input::Text { .. }));
+        assert!(matches!(told,Input::Text {text, requested:Some(_)} if text=="Task 3: ask their name"));
+        events.blocking_send(Event::ToolCall { started: None, id: "bye".into(), name: "end_call".into(), arguments: json!({}) }).unwrap();
         rig.ends_in_real_time(ExitReason::AgentFinished);
         assert_eq!(rig.events().iter().filter(|e| e.summary.contains("too long for the model")).count(), 1);
         let tasks = rig.saved().unwrap().state.tasks;
