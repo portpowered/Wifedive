@@ -9,7 +9,17 @@ use std::{
     fs,
     path::Path,
     process::{Command, Output, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
+
+// A concurrent fork can inherit a writable descriptor for another test's
+// fresh executable until exec. Linux then refuses to start it with ETXTBSY.
+// Keep fixture writes and child launches in different tests from overlapping.
+fn package_test() -> (MutexGuard<'static, ()>, TestHome) {
+    static PACKAGING: Mutex<()> = Mutex::new(());
+    let guard = PACKAGING.lock().unwrap_or_else(PoisonError::into_inner);
+    (guard, TestHome::new())
+}
 
 fn package(root: &Path) {
     let bundle = root.join("plugins/agent");
@@ -42,7 +52,7 @@ fn invoke(profile: &TestHome, exe: &Path, args: &[&str], code: i32) -> Output {
 
 #[test]
 fn standalone_cli_does_not_search_path_for_companions() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let copy = profile.path().join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_wifedive"), &copy).unwrap();
     let error = invoke(&profile, &copy, &["--status", "--json"], 1);
@@ -53,7 +63,7 @@ fn standalone_cli_does_not_search_path_for_companions() {
 #[cfg(target_os = "macos")]
 #[test]
 fn upgrading_the_same_install_repairs_an_idle_unmodified_droid_without_editing_settings() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     package(&root);
     let exe = root.join("wifedive");
@@ -106,7 +116,7 @@ fn upgrading_the_same_install_repairs_an_idle_unmodified_droid_without_editing_s
 #[cfg(target_os = "macos")]
 #[test]
 fn an_older_install_without_a_receipt_gets_a_profile_specific_setup_command() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("old package");
     package(&root);
     let exe = root.join("wifedive");
@@ -144,7 +154,7 @@ fn an_older_install_without_a_receipt_gets_a_profile_specific_setup_command() {
 
 #[test]
 fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     package(&root);
     let exe = root.join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
@@ -203,7 +213,7 @@ fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
 
 #[test]
 fn a_damaged_or_foreign_instance_does_not_start_fresh_grok_setup() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     package(&root);
     let exe = root.join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
@@ -247,7 +257,7 @@ fn a_damaged_or_foreign_instance_does_not_start_fresh_grok_setup() {
 fn relative_profiles_are_absolute_before_the_worker_changes_directory() {
     use std::os::unix::fs::PermissionsExt;
 
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     fs::create_dir_all(root.join("plugins/agent")).unwrap();
     fs::write(root.join("plugins/agent/plugin.toml"), "").unwrap();
