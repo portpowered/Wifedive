@@ -19,8 +19,7 @@ use super::device::Hold;
 use super::folder::EventKind;
 use super::{End, Run};
 
-/// How long a step is waited for: ordinarily, and once the container has been told to stop. The
-/// short ones add up to less than its ten seconds.
+/// How long to wait for one step ordinarily and after a stop, subject to the shared deadline.
 type Patience = (Duration, Duration);
 
 const HALT: Patience = (Duration::from_secs(12), Duration::from_millis(1500));
@@ -37,6 +36,15 @@ const CLEAN_UP: Patience = (Duration::from_secs(20), Duration::from_millis(500))
 const LEAVE: Duration = Duration::from_secs(8);
 const REPORT: Patience = (Duration::from_secs(40), Duration::from_secs(3));
 
+/// A stop can arrive before this step or halfway through it. Reserve time for the final report
+/// until it is dispatched. After that, cleanup and pending writes share whatever time remains.
+fn wait_deadline(started: Instant, (limit, hurried): Patience, stopped: Option<Instant>, report_pending: bool) -> Instant {
+    let ordinary = started + limit;
+    let Some(stopped) = stopped else { return ordinary };
+    let budget = if report_pending { LEAVE.saturating_sub(REPORT.1) } else { LEAVE };
+    ordinary.min(started.max(stopped) + hurried).min(stopped + budget)
+}
+
 /// Starts `work` on a thread; `None` when that cannot be done.
 fn start(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<()>> {
     std::thread::Builder::new()
@@ -47,21 +55,16 @@ fn start(name: &str, work: impl FnOnce() + Send + 'static) -> Option<JoinHandle<
 }
 
 impl Run<'_> {
-    /// When the container was told to stop, as far as this run noticed.
-    fn told_to_stop(&self) -> Option<Instant> {
-        self.records.told_to_stop(&self.stop)
-    }
-
     /// Waits until `done`, and says whether it is.
-    fn wait(&mut self, (limit, hurried): Patience, mut done: impl FnMut(&mut Self) -> bool) -> bool {
+    fn wait(&mut self, patience: Patience, mut done: impl FnMut(&mut Self) -> bool) -> bool {
         let started = Instant::now();
-        let mut hurried_since = None;
         while !done(self) {
-            let hurry = self.told_to_stop().is_some() && hurried_since.get_or_insert_with(Instant::now).elapsed() >= hurried;
-            if hurry || started.elapsed() >= limit {
+            let deadline = wait_deadline(started, patience, self.stop.stopped_at(), self.reporter.is_some());
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return false;
             }
-            std::thread::sleep(Duration::from_millis(5)); // a poll interval inside a deadline loop
+            std::thread::sleep(left.min(Duration::from_millis(5))); // a poll interval inside a deadline loop
         }
         true
     }
@@ -72,7 +75,6 @@ impl Run<'_> {
 
     /// Ends the run and reports it.
     pub(super) fn finish(&mut self, end: &End) -> Exit {
-        self.told_to_stop();
         self.retain_viewers(Some(Vec::new()));
         self.say_status(RunStatus::Stopping);
         if let Some(reporter) = &self.reporter {
@@ -153,13 +155,11 @@ impl Run<'_> {
         self.wait(EVENTS, |run| run.keeper.idle());
         if end.hurry {
             self.report(&exit);
-            let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
-            self.clean_up((left, left));
+            self.clean_up((LEAVE, LEAVE));
             // The final report must not wait on storage. Once it has gone out,
             // give a slow save and the end event queued behind it the remaining
             // cleanup time. Dropping the keeper discards queued writes.
-            let left = self.told_to_stop().map_or(LEAVE, |since| LEAVE.saturating_sub(since.elapsed()));
-            self.wait((left, left), |run| run.keeper.idle() && (!run.talks || run.call.ended()));
+            self.wait((LEAVE, LEAVE), |run| run.keeper.idle() && (!run.talks || run.call.ended()));
         } else {
             // First, so that nothing of this run reaches the device once another may start.
             self.clean_up(CLEAN_UP);
@@ -236,5 +236,32 @@ impl Run<'_> {
         let exit = exit.clone();
         let thread = start("droid-last-report", move || reporter.exited(exit));
         self.wait_for(REPORT, thread.as_ref());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_during_a_wait_can_only_shorten_it() {
+        let start = Instant::now();
+        let ordinary = start + HALT.0;
+        assert_eq!(wait_deadline(start, HALT, None, true), ordinary);
+        let stopped = start + Duration::from_secs(1);
+        assert_eq!(wait_deadline(start, HALT, Some(stopped), true), stopped + HALT.1);
+        assert_eq!(wait_deadline(start, HALT, ordinary.checked_sub(Duration::from_millis(1)), true), ordinary);
+    }
+
+    #[test]
+    fn a_late_save_leaves_time_for_the_report_and_cleanup_cannot_restart_the_clock() {
+        let stopped = Instant::now();
+        let deadline = stopped + LEAVE;
+        let latest_report = deadline.checked_sub(REPORT.1).unwrap();
+        let last_moment = Duration::from_millis(10);
+        assert_eq!(wait_deadline(latest_report.checked_sub(last_moment).unwrap(), SAVE, Some(stopped), true), latest_report);
+        assert_eq!(wait_deadline(latest_report, REPORT, Some(stopped), false), deadline);
+        assert_eq!(wait_deadline(deadline.checked_sub(last_moment).unwrap(), CLEAN_UP, Some(stopped), false), deadline);
+        assert_eq!(wait_deadline(deadline + last_moment, EVENTS, Some(stopped), false), deadline);
     }
 }

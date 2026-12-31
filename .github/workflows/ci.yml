@@ -160,9 +160,27 @@ jobs:
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -f docker/droid-runner/Dockerfile -t droid-runner:ci .
+      - run: docker build -f docker/droid-runner/Dockerfile --label "org.opencontainers.image.revision=$GITHUB_SHA" -t droid-runner:ci .
         timeout-minutes: 25
       - run: docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:ci .
         timeout-minutes: 15
       - run: scripts/droid-runner-container-test.sh droid-runner:ci droid-mock:ci 200
         timeout-minutes: 10
+      # Reuse these tested bytes when promoting the main commit. Only the
+      # public runner is exported, never the mocks, build cache or workspace.
+      - name: Save the tested runner and its built-in instructions
+        timeout-minutes: 2
+        run: |
+          mkdir "$RUNNER_TEMP/runner"
+          cd "$RUNNER_TEMP/runner"
+          docker image inspect --format '{{.Id}}' droid-runner:ci > image-id.txt
+          docker run --rm --network none droid-runner:ci instructions > instructions.json
+          docker image save -o droid-runner.tar droid-runner:ci
+          sha256sum droid-runner.tar image-id.txt instructions.json > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        timeout-minutes: 3
+        with:
+          name: droid-runner-${{ github.sha }}
+          path: ${{ runner.temp }}/runner/
+          if-no-files-found: error
+          retention-days: 1

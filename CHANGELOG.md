@@ -146,6 +146,8 @@ Each release also calls out every change to permissions, data retention, network
 - Revoking desktop access can interrupt a busy worker even when all four sessions
   are open. An unconfirmed stop or input release reports `OUTCOME_UNKNOWN`. A
   worker that cannot stop a revoked session shuts down along with its other sessions.
+- A droid runner stopping during a slow device command or save shares one shutdown
+  deadline across all steps and reserves time to report the end of its visit.
 - On macOS, the computer-use helper's own typing and clicks no longer
   interrupt a list of actions with `USER_ACTIVE`.
 - Archive updates and rollbacks keep the Windows and macOS tray in sync with Wifedive.

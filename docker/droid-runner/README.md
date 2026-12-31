@@ -37,6 +37,20 @@ No Grok account, API key or physical device is needed.
 
 ## Release
 
+The `droid-container` job on main keeps the tested Linux image for one day.
+Use only a successful main run for the exact commit you are promoting.
+The `droid-runner-<commit>` artifact contains the Docker archive, its image ID
+and the instructions printed with networking disabled. To reuse that image
+without compiling it again, unpack the artifact in an empty directory.
+Verify `sha256sum -c SHA256SUMS` and `docker load -i droid-runner.tar`.
+Check that `docker image inspect --format '{{.Id}}' droid-runner:ci` matches
+`image-id.txt` and that the `org.opencontainers.image.revision` label is
+the commit. Tag the verified image with `main-<commit>` in the runner
+registry, push it and deploy by immutable digest. The workflow receives no
+registry credentials. Do not reuse an image from a fork or a pull request.
+
+To build and test from a clean checkout instead, use the local script.
+
 ```sh
 scripts/droid-runner-release.sh          # build and test
 scripts/droid-runner-release.sh --push   # and upload, then print the digest to deploy
@@ -104,7 +118,9 @@ Then it is opened again. Not before: a robot vacuum that lost its connection for
 reached at all.
 
 A container that is told to stop (`SIGTERM`) stops the device, saves, reports and leaves within ten
-seconds. A device that is on its way to its dock when its run ends goes on.
+seconds. All shutdown waits count from the first stop request. Before dispatching the final report
+the runner reserves three seconds for it. Cleanup shares the eight-second budget with that report.
+Pending records can finish through the ninth second. A device on its way to its dock carries on.
 
 A device that a person has taken over is never sent to its dock, and a camera has none. When the person hands
 the device back, the agent carries on with its open tasks, and is told that whatever else it was asked before,
