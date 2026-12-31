@@ -26,9 +26,15 @@ pub(crate) const WIFEDIVE_PROVISION_ARGS: &[&str] = &["--json", "wifedive", "set
 const NO_DAEMON: i32 = 4;
 /// The CLI exit code for a command whose outcome was not confirmed.
 pub const OUTCOME_UNKNOWN: u8 = 6;
-/// `portos agent setup`'s exit code when Codex is missing: the instance
-/// exists, and the setup page says to install Codex.
-const CODEX_MISSING: i32 = 69;
+/// Setup installed the droid, but its provider still needs a credential or Codex.
+const DROID_NOT_READY: i32 = 69;
+
+/// The initial provider only affects creation. Leave an existing droid alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstVoice {
+    ChatGpt,
+    Grok,
+}
 
 /// How long a started daemon may take to answer and start its instances.
 pub const DAEMON_WAIT: Duration = Duration::from_secs(30);
@@ -343,8 +349,19 @@ pub fn ensure_with_provisioning(
     stage: &mut dyn FnMut(Stage),
     provision: impl FnOnce() -> io::Result<Output>,
 ) -> Report {
+    ensure_for_voice(portos, poll, stage, provision, FirstVoice::ChatGpt)
+}
+
+/// A new desktop profile chooses a provider before its droid runs for the first time.
+pub fn ensure_for_voice(
+    portos: &dyn Portos,
+    poll: Duration,
+    stage: &mut dyn FnMut(Stage),
+    provision: impl FnOnce() -> io::Result<Output>,
+    voice: FirstVoice,
+) -> Report {
     let mut report = Report::default();
-    if let Err(p) = ensure_steps(portos, poll, &mut report, stage, provision) {
+    if let Err(p) = ensure_steps(portos, poll, &mut report, stage, provision, voice) {
         report.problem = Some(p);
     }
     report
@@ -356,6 +373,7 @@ fn ensure_steps(
     report: &mut Report,
     stage: &mut dyn FnMut(Stage),
     provision: impl FnOnce() -> io::Result<Output>,
+    voice: FirstVoice,
 ) -> Result<(), Problem> {
     stage(Stage::Daemon);
     let daemon = daemon_status(portos)?;
@@ -370,14 +388,16 @@ fn ensure_steps(
         report.droid = Some("existing");
     } else {
         let mut args = vec!["--json", "agent", "setup"];
-        if wifedive.is_some_and(|setup| setup.default_voice) {
+        if voice == FirstVoice::Grok {
+            args.push("--grok-default");
+        } else if wifedive.is_some_and(|setup| setup.default_voice) {
             args.push("--wifedive-default");
         }
         let o = portos.run(&args).map_err(|e| unavailable("DROID_SETUP_FAILED", &e))?;
         if o.code == i32::from(OUTCOME_UNKNOWN) {
             return Err(Problem::new("OUTCOME_UNKNOWN", "DROID_SETUP_FAILED", "The daemon did not confirm whether it set up the droid."));
         }
-        if o.code != 0 && o.code != CODEX_MISSING {
+        if o.code != 0 && o.code != DROID_NOT_READY {
             if let Some(problem) = o.wifedive_setup_problem() {
                 return Err(problem);
             }

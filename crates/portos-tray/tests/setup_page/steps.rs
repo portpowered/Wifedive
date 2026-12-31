@@ -18,7 +18,7 @@ fn shown(page: &mut Cdp, id: &str) -> Value {
 fn grok_setup_skips_codex_and_device_grants() {
     let Some(exe) = browser::find_or_skip("grok_setup_skips_codex_and_device_grants") else { return };
     let th = home_with_droid();
-    let set = run(th.path(), &["instances", "update", "agent", "--set", r#"{"voice":"grok"}"#]);
+    let set = run(th.path(), &["instances", "update", "agent", "--set", r#"{"voice":"grok","delegate_provider":"off"}"#]);
     assert!(set.status.success(), "{}", String::from_utf8_lossy(&set.stderr));
     let cli = Cli { exe: workspace_bin("portos"), home_arg: Some(th.path().to_owned()), home: th.path().to_owned() };
     let agents = Agents::new(None);
@@ -40,6 +40,7 @@ fn grok_setup_skips_codex_and_device_grants() {
     let mut page = browser.page();
     page.open_with(IPC, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
     until(&mut page, "document.getElementById('view-grok').classList.contains('on')", Duration::from_secs(30));
+    assert_eq!(text(&mut page, "document.getElementById('grok-background').checked"), false);
     text(
         &mut page,
         "document.getElementById('grok_auth').value = 'api_key'; document.getElementById('grok_auth').dispatchEvent(new Event('change'))",
@@ -49,13 +50,17 @@ fn grok_setup_skips_codex_and_device_grants() {
     until(&mut page, "document.getElementById('grok-result').innerText.includes('missing')", Duration::from_secs(10));
     assert_eq!(text(&mut page, "document.getElementById('footer').hidden"), true);
     keeps_to_the_type_scale(&mut page, "the Grok key card");
+    check_grok_setup_options(&mut page);
     text(&mut page, "window.portosSetup({grokAccountAvailable:true,grokAuth:'account'})");
     assert_eq!(text(&mut page, "document.getElementById('grok-key-block').hidden"), true);
     text(&mut page, "document.getElementById('grok-sign-in').click()");
+    assert_eq!(text(&mut page, "window.grokMessages.at(-1)"), json!({"cmd":"grok-sign-in","backgroundTasks":false}));
     text(&mut page, "window.portosSetup({grokAccount:{phase:'device',url:'https://auth.x.ai/device',code:'DEMO-CODE'}})");
     keeps_to_the_type_scale(&mut page, "the Grok account card");
     browser::screenshot(&mut page, "grok-account-setup", Some((520, 720)));
     text(&mut page, "window.portosSetup({grokAccount:{phase:'approved',request:12}})");
+    assert_eq!(text(&mut page, "window.grokMessages.at(-1)"), json!({"cmd":"grok-commit","request":12}));
+    assert_eq!(text(&mut page, "document.getElementById('grok-background').disabled"), true);
     assert_eq!(text(&mut page, "document.getElementById('grok_auth').disabled"), true);
     assert_eq!(text(&mut page, "document.getElementById('grok-cancel').hidden"), true);
     text(&mut page, "window.portosSetup({grokActivated: true, standaloneVoice: true, skipCodex: true})");
@@ -85,6 +90,57 @@ fn grok_setup_skips_codex_and_device_grants() {
     assert_eq!(shown(&mut page, "view-done"), json!(["Done!", "Grok Voice is ready. Choose a voice in Droid settings."]));
     assert_eq!(buttons(&mut page, "footer"), json!(["Finish"]));
     assert!(!tray.commands.lock().unwrap().contains(&PageCommand::Cloud));
+}
+
+fn check_grok_setup_options(page: &mut Cdp) {
+    // Only the missing-key check goes through the native handler. Simulate
+    // subsequent replies so neither a key nor an account can reach xAI.
+    text(
+        page,
+        r"window.grokMessages = [];
+        window.byId = id => document.getElementById(id);
+        window.forwardIpc = window.ipc.postMessage;
+        window.ipc.postMessage = body => {
+          const msg = JSON.parse(body);
+          if (msg.cmd.startsWith('grok-')) window.grokMessages.push(msg);
+          else window.forwardIpc(body);
+        }; void 0;",
+    );
+    let last = "window.grokMessages.at(-1)";
+    let locked = "['grok-background', 'grok_auth'].map(id => byId(id).disabled)";
+    let tasks = "byId('grok-background').checked";
+    assert_eq!(text(page, "byId('grok-background').labels[0].innerText.trim()"), "Use Grok for background tasks");
+    // A fresh snapshot must not reset the user's choice to the saved Off.
+    text(page, "byId('grok-background').click(); window.portosSetup({grokAccountAvailable:false,grokBackgroundTasks:false})");
+    assert_eq!(text(page, tasks), true);
+    for enabled in [true, false] {
+        if !enabled {
+            text(page, "byId('grok-background').click()");
+        }
+        text(page, "byId('grok-key').value = 'test-key'; byId('grok-activate').click()");
+        assert_eq!(text(page, last), json!({"cmd":"grok-activate", "key":"test-key", "backgroundTasks":enabled}));
+        assert_eq!(text(page, "byId('grok-key').value"), "");
+        assert_eq!(text(page, locked), json!([true, true]));
+        text(page, "byId('grok-background').click(); window.portosSetup({grokKey:{message:'Check failed'}})");
+        assert_eq!(text(page, tasks), enabled);
+        assert_eq!(text(page, locked), json!([false, false]));
+    }
+    text(page, "window.portosSetup({grokAccountAvailable:true,grokAccountSet:true,grokAuth:'account'})");
+    for enabled in [false, true] {
+        text(page, "byId('grok-account-check').click()");
+        assert_eq!(text(page, last), json!({"cmd":"grok-verify-account", "backgroundTasks":enabled}));
+        assert_eq!(text(page, locked), json!([true, true]));
+        text(page, "window.portosSetup({grokAccount:{phase:'error',message:'Check failed'}})");
+        assert_eq!(text(page, locked), json!([false, false]));
+        text(page, "byId('grok-background').click()");
+    }
+    text(page, "byId('grok-background').click(); byId('grok-sign-in').click()");
+    assert_eq!(text(page, last), json!({"cmd":"grok-sign-in","backgroundTasks":true}));
+    assert_eq!(text(page, locked), json!([true, true]));
+    text(page, "byId('grok-stop').click(); window.portosSetup({grokAccount:{phase:'approved',request:11}})");
+    assert_eq!(text(page, last), json!({"cmd":"grok-cancel"}));
+    assert_eq!(text(page, locked), json!([false, false]));
+    text(page, "byId('grok-background').click()");
 }
 
 #[test]

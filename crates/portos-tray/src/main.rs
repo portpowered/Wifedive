@@ -24,7 +24,7 @@
 //! menu shows the change. `--setup` and `--choose-agent` open the setup
 //! page or its agents (Choose agent) in the running tray, or start one;
 //! `--settings`, the Droid settings window; `--screen`, the same window at
-//! its screen section; `--usage`, the `ChatGPT` plan usage window.
+//! its screen section; `--usage`, the profile’s usage window.
 //! `--status` prints `{"running": bool, "startAtSignIn": bool | null}`
 //! (null where there is no start at sign-in) and exits 0: the droid's
 //! window asks it before it offers the tray's actions. `--analytics off` is

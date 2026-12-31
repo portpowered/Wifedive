@@ -50,6 +50,7 @@ fn the_install_ping_goes_once_the_instance_is_ready_with_no_restart() {
     spawn_startup(
         worker(),
         th.home.clone(),
+        portos::FirstVoice::ChatGpt,
         no_bundle,
         move |event| {
             if matches!(event, User::Ready(_)) {
@@ -71,7 +72,7 @@ fn the_install_ping_goes_once_the_instance_is_ready_with_no_restart() {
     assert!(matches!(events.as_slice(), [User::Stage(Stage::Daemon), User::Stage(Stage::Droid), User::Ready(report)]
         if report.problem.is_none() && report.droid_status.as_deref() == Some("ready")));
     assert_eq!(*attempts.lock().unwrap(), [1, 1, 0]);
-    spawn_startup(worker(), th.home.clone(), no_bundle, |_| {}, || panic!("nothing owed")).join().unwrap();
+    spawn_startup(worker(), th.home.clone(), portos::FirstVoice::ChatGpt, no_bundle, |_| {}, || panic!("nothing owed")).join().unwrap();
     assert_eq!(*attempts.lock().unwrap(), [1, 1, 0], "exactly one ping was accepted");
 }
 
@@ -80,7 +81,7 @@ fn explicit_grok_settings_do_not_silently_finish_first_run() {
     for config in ["voice = 'grok'", "voice = 'off'\ndelegate_provider = 'grok'"] {
         let home = TestHome::new();
         assert!(launch_setup(&home.home, instance::Request::Settings));
-        std::fs::write(home.home.instances_dir().join("agent.toml"), format!("[config]\n{config}\n")).unwrap();
+        std::fs::write(home.home.instances_dir().join("desktop.toml"), format!("[instance]\nid = 'agent'\n[config]\n{config}\n")).unwrap();
         assert!(!launch_setup(&home.home, instance::Request::Settings));
         assert!(launch_setup(&home.home, instance::Request::Setup));
         assert!(first_run::needs_setup(&home.home));

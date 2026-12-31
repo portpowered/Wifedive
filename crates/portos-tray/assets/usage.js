@@ -58,12 +58,26 @@
     $("warnings").textContent = warnings.join(" ");
   }
 
+  function drawGrok({ voice, grokVoiceUsage: usage }) {
+    $("grok-title").textContent = voice ? "Grok Voice" : "Grok tasks";
+    $("grok-meter").hidden = !usage;
+    $("grok-unavailable").hidden = !voice || !!usage;
+    if (!usage) return;
+    const minutes = usage.connectedMillis / 60000;
+    const duration = minutes > 0 && minutes < 0.01 ? "< " + number.format(0.01) : number.format(minutes);
+    $("grok-time").textContent = duration + " min";
+    $("grok-calls").textContent = number.format(usage.calls);
+  }
+
   window.portosUsage = (usage) => {
+    const grok = usage?.provider === "grok";
     $("loading").hidden = true;
     $("error").hidden = !!usage;
-    $("snapshot").hidden = !usage;
+    $("snapshot").hidden = !usage || grok;
+    $("grok").hidden = !grok;
     $("windows").replaceChildren();
     if (!usage) return;
+    if (grok) return drawGrok(usage);
     const { primary, secondary } = usage;
     if (primary) drawWindow(primary, "Primary");
     if (secondary) drawWindow(secondary, "Secondary");

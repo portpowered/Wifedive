@@ -38,6 +38,8 @@
     border-radius: var(--radius-2xl); padding: var(--space-6);
   }
   section.on { display: flex; }
+  #view-provider { flex: none; }
+  #view-provider p { margin: 0; }
   h2 { font: var(--type-heading); margin: 0; }
   .status { display: flex; gap: var(--space-3); align-items: flex-start; }
   .dot { flex: none; width: 10px; height: 10px; margin-top: 6px; border-radius: var(--radius-pill); background: var(--color-muted-foreground); }
@@ -83,6 +85,7 @@
   .field { display: flex; flex-direction: column; gap: var(--space-2); font: var(--type-label); }
   select, input[type="password"] { font: var(--type-body); padding: var(--space-2); border-radius: var(--radius); border: 1px solid var(--color-border); background: var(--color-background); color: var(--color-foreground); }
   #view-grok { overflow-y: auto; }
+  #view-grok > p { margin: 0; }
   #grok-choice { justify-content: center; }
   #grok-account, #grok-key-block { display: flex; flex-direction: column; gap: var(--space-3); }
   #grok-url, #grok-code { user-select: text; overflow-wrap: anywhere; }
@@ -285,6 +288,16 @@
 </header>
 <ol class="steps" id="progress" aria-hidden="true"><li></li><li></li><li></li><li></li></ol>
 
+<section id="view-provider" aria-labelledby="h-provider">
+  <h2 id="h-provider">Choose your voice provider</h2>
+  <p>Use ChatGPT with Codex, or use Grok with an xAI API key or a supported account. Grok works without ChatGPT.</p>
+  <div class="row">
+    <button id="first-chatgpt" class="primary">Continue with ChatGPT</button>
+    <button id="first-grok">Continue with Grok</button>
+  </div>
+  <p class="note">You can change your voice provider and background agent later in Droid settings.</p>
+</section>
+
 <!-- What the stepper shows is told to screen readers by #boot-live: the
      step it is at, or that the start failed and the error card's title. -->
 <section id="view-boot" aria-label="Starting Port OS Wifedive">
@@ -319,7 +332,12 @@
 <div id="grok-choice" class="row" hidden><button id="grok-start">Use Grok Voice (xAI)</button></div>
 <section id="view-grok" aria-labelledby="h-grok">
   <h2 id="h-grok">Set up Grok Voice</h2>
-  <p>Grok handles voice and tasks with one sign-in. xAI receives microphone audio, text, instructions and tool results. The camera and computer controls start off. You can enable them in Droid settings. Web and X search start on. xAI usage charges may apply.</p>
+  <p>xAI receives microphone audio, text, instructions and tool results. The camera and computer controls start off. You can enable them in Droid settings. Web and X search start on. xAI usage charges may apply.</p>
+  <label class="check">
+    <input type="checkbox" id="grok-background" checked aria-describedby="grok-background-help">
+    <span>Use Grok for background tasks</span>
+  </label>
+  <p id="grok-background-help" class="note">Uncheck this to use Grok Voice without a background agent.</p>
   <label class="field" id="grok-login" hidden>Sign in with
     <select id="grok_auth">
       <option value="account">X or Grok account</option>

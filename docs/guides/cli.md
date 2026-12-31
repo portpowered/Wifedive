@@ -56,7 +56,7 @@ Only one tray runs per home (it holds `state/tray.lock` in the home). Starting i
 | `--choose-agent` | Open Choose agent (the setup window's agents). |
 | `--settings` | Open the Droid settings window. |
 | `--grok` | Show the configured Grok droid or open settings if Grok needs to be set up. Starts no call. |
-| `--usage` | Open the ChatGPT plan usage window. |
+| `--usage` | Show the local Grok Voice estimate on a Grok-only profile or open ChatGPT plan usage. |
 | `--tasks` | Open the Tasks and notes window (Wifedive). |
 | `--screen` | Open the Droid settings window at its display setting (the **Choose a screen** card's **Screen…** button). |
 | `--status` | Print `{"running": true\|false, "startAtSignIn": true\|false\|null}` and exit 0: whether a tray runs for the home, and whether Port OS starts at sign-in (`null` on Linux). The droid's window menu asks it. |
@@ -949,6 +949,12 @@ Start with the [Wifedive quickstart](wifedive-quickstart.md) for installation,
 a simulated Ring, a live camera, Notes and Mac window control. The release
 archive includes the same instructions in `WIFEDIVE.md`.
 
+A new interactive desktop tray offers **Continue with Grok** before ChatGPT
+sign-in. Leave **Use Grok for background tasks** checked for app controls.
+Clear it to verify voice alone. On a Grok-only profile the tray's **Usage…**
+shows the local voice estimate. The `portos agent usage` command checks a
+ChatGPT plan.
+
 With the full desktop install, `wifedive grok` opens setup for a new profile,
 shows the droid for a configured Grok profile, or opens the droid's settings. `--settings` goes straight to settings and `--login`
 starts Grok account authorization from the terminal. `--status [--json]` checks
@@ -956,7 +962,9 @@ local Grok readiness. `--ask [TASK] [--json]` delegates one task to Grok,
 even if a different voice is selected. Both forward the corresponding
 `portos agent` exit code. Use `--home PATH` to select a profile. The local
 Mac app built with `--grok` defaults to `~/.portos-grok` when `PORTOS_HOME`
-is unset. This command uses the droid's [local app grants](agent-avatar.md#grok-voice).
+is unset. For other `portos` commands on that install, use the
+[bundled executable and the same home](agent-avatar.md#grok-voice).
+Typed tasks respect the droid's local app grants.
 Press Ctrl-C to stop a typed task. The CLI asks the computer-use worker to end
 its sessions and release any held keys or buttons before exiting.
 In a Grok call, ask the droid to cancel the task or use **Stop** to hang up.

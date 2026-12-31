@@ -134,6 +134,33 @@ fn no_droid_runs_agent_setup_even_without_codex() {
 }
 
 #[test]
+fn first_run_selects_the_provider_before_creating_the_droid() {
+    for (voice, bundled, expected) in [
+        (FirstVoice::Grok, false, "--json agent setup --grok-default"),
+        (FirstVoice::Grok, true, "--json agent setup --grok-default"),
+        (FirstVoice::ChatGpt, false, "--json agent setup"),
+        (FirstVoice::ChatGpt, true, "--json agent setup --wifedive-default"),
+    ] {
+        let (provision, mut instances) = if bundled {
+            (
+                r#"{"configured":true,"changed":false,"defaultVoice":true,"version":"0.1.1"}"#,
+                vec![out(0, WITH_WIFEDIVE), out(0, WITH_WIFEDIVE), out(0, WITH_WIFEDIVE)],
+            )
+        } else {
+            (r#"{"configured":false}"#, vec![out(0, r#"{"instances":[]}"#)])
+        };
+        instances.push(out(0, WITH_DROID));
+        let fake = Fake::default().on("status", vec![out(0, READY)]).on("instances list", instances).on("agent setup", vec![out(69, "{}")]);
+        let report = ensure_for_voice(&fake, Duration::ZERO, &mut |_| {}, || Ok(out(0, provision)), voice);
+        assert_eq!(report.problem, None);
+        assert_eq!(report.droid, Some("created"));
+        let calls = fake.calls.borrow();
+        let setup: Vec<_> = calls.iter().filter(|c| c.contains("agent setup")).map(String::as_str).collect();
+        assert_eq!(setup, [expected]);
+    }
+}
+
+#[test]
 fn the_start_reports_each_stage() {
     let fake = Fake::default()
         .on("status", vec![out(4, ""), out(0, READY)])

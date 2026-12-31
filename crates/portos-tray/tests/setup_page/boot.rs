@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn a_new_profile_can_choose_grok_before_any_other_sign_in() {
+    let Some(exe) = browser::find_or_skip("a_new_profile_can_choose_grok_before_any_other_sign_in") else { return };
+    let th = TestHome::new();
+    let server = Server::start(Arc::new(Tray {
+        cli: Cli { exe: th.path().join("unused"), home_arg: None, home: th.path().to_owned() },
+        home: th.home.clone(),
+        agents: Agents::new(None),
+        boot: json!({}),
+        commands: Mutex::new(vec![]),
+        files: vec![],
+        state: None,
+        opened: Mutex::new(vec![]),
+    }));
+    let dir = th.path().join("browser");
+    let browser = Browser::launch(&exe, &dir.join("profile"), &dir.join("browser.log"), &[]);
+    let mut page = browser.page();
+    let ipc = r"
+        window.commands = [];
+        window.ipc = { postMessage: body => window.commands.push(JSON.parse(body)) };
+    ";
+    page.open_with(ipc, &format!("http://127.0.0.1:{}/setup.html", server.port)).unwrap();
+    until(&mut page, "window.commands?.length === 1", Duration::from_secs(30));
+    text(&mut page, "window.portosSetup({boot:{stage:'provider'}})");
+    assert_eq!(buttons(&mut page, "view-provider"), json!(["Continue with ChatGPT", "Continue with Grok"]));
+    assert_eq!(text(&mut page, "window.commands"), json!([{"cmd":"refresh"}]));
+    text(&mut page, "document.getElementById('first-grok').click(); document.getElementById('first-chatgpt').click()");
+    // The status of the bundled plugin and the droid's profile arrive independently.
+    text(&mut page, "window.portosSetup({boot:{stage:'ready'}}); window.portosSetup({wifedive:null})");
+    assert_eq!(text(&mut page, "document.getElementById('cloud-step').hidden"), true);
+    text(&mut page, "window.portosSetup({standaloneVoice:true,skipCodex:true})");
+    assert_eq!(text(&mut page, "document.querySelector('section.on').id"), "view-grok");
+    assert_eq!(text(&mut page, "document.getElementById('grok-background').checked"), true);
+    assert_eq!(text(&mut page, "window.commands"), json!([{"cmd":"refresh"}, {"cmd":"first-voice","provider":"grok"}]));
+}
+
+#[test]
 fn the_boot_screen_says_why_port_os_did_not_start_and_retries() {
     let Some(exe) = browser::find_or_skip("the_boot_screen_says_why_port_os_did_not_start_and_retries") else { return };
     let th = TestHome::new();

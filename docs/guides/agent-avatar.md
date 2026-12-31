@@ -78,9 +78,11 @@ Say the wake word, click the character, or press **Talk**, the round green butto
 
 The window is small, frameless and stays on top. A faint grip marks the strip along its top: drag the strip to move the window. Hovering the strip shows a bar with three buttons at its right, **⋯** (the Port OS Wifedive menu), **–** (minimize) and **✕** (close); they are also reachable with Tab, which shows the bar, and are labelled for screen readers. The strip covers only the top 22 pixels, so clicking the character still wakes the droid. Closing the window does not stop the droid, and the droid does not open it again by itself: the tray's **Open droid** (or clicking the tray icon, `show-avatar`) opens it again, as does `portos instances restart agent`. The other way round, the window never outlives the droid: when the droid's worker stops, whether `portos stop`, a restart of the instance, or the worker or the daemon being killed outright, the window and its webview (`msedgewebview2.exe` on Windows) close with it. The worker starts `portos-avatar` with `--exit-with-stdin` and holds the other end of the window's stdin, which the system closes however the worker ends.
 
-Choose **⋯ → Usage…** or **Usage…** in the tray to check your ChatGPT plan. Each bar shows the percentage used in one time window and when it resets. **Credits** shows your balance or **Unlimited** when Codex reports it. A warning explains when a limit may prevent a call. It stays until Codex confirms you can use that plan again, even if the percentage drops. Switching accounts clears the warning and loads the new plan. The window refreshes when you open it, every 60 seconds and when you return to it. It also shows live updates from a running Codex session. Wifedive closes its reader after each check. If usage is unavailable, **Sign in** opens the droid and checks your account. Follow the device-code instructions there if you’re signed out or Codex needs a ChatGPT login to read your plan, even if you already use an API key. A service error can interrupt the check. You can retry by returning to Usage or running `portos agent usage --json` without restarting the droid. The droid keeps the numbers in memory only.
+Choose **⋯ → Usage…** or **Usage…** in the tray. On a Grok-only profile this shows a local estimate of this UTC month's completed voice calls and connected minutes. It cannot measure xAI task charges. A profile with only a Grok background agent explains that limit. You can also see the voice estimate in **Droid settings…**.
 
-The **⋯** menu has the tray's actions: **Choose agent…** opens the tray's window at its agents (setup is there too), **Settings…** the tray's [Droid settings](#5-settings) window (the screen a Wifedive call may see is set there), **Usage…** shows your ChatGPT plan, and **Start at sign-in** turns starting Port OS at sign-in on or off (a tick shows it is on). Enter, Space or ↓ opens it, the arrow keys, Home and End move through it, and Escape closes it; a click outside only closes it. The droid runs the `portos-tray` beside `portos` for this (`--choose-agent`, `--settings`, `--usage`, `--tasks`, `--setup`, `--start-at-sign-in`, `--status`; see [the tray launcher](cli.md#the-tray-launcher-portos-tray)). Choose agent, Settings, Usage and Tasks and notes need the tray to be running, and the droid never starts one itself; where there is no tray (Linux, a build from source) or none runs, the items are greyed out and the menu says why: **The Port OS Wifedive tray isn't installed here** or **The Port OS Wifedive tray isn't running**. A tray that fails says why in the menu too.
+If the droid uses ChatGPT, Usage shows your ChatGPT plan. Each bar shows the percentage used in one time window and when it resets. **Credits** shows your balance or **Unlimited** when Codex reports it. A warning explains when a limit may prevent a call. It stays until Codex confirms you can use that plan again, even if the percentage drops. Switching accounts clears the warning and loads the new plan. The window refreshes when you open it, every 60 seconds and when you return to it. It also shows live updates from a running Codex session. Wifedive closes its reader after each check. If usage is unavailable, **Sign in** opens the droid and checks your account. Follow the device-code instructions there if you’re signed out or Codex needs a ChatGPT login to read your plan, even if you already use an API key. A service error can interrupt the check. You can retry by returning to Usage or running `portos agent usage --json` without restarting the droid. The droid keeps the numbers in memory only.
+
+The **⋯** menu has the tray's actions: **Choose agent…** opens the tray's window at its agents (setup is there too), **Settings…** the tray's [Droid settings](#5-settings) window (the screen a Wifedive call may see is set there), **Usage…** shows usage for this profile, and **Start at sign-in** turns starting Port OS at sign-in on or off (a tick shows it is on). Enter, Space or ↓ opens it, the arrow keys, Home and End move through it, and Escape closes it; a click outside only closes it. The droid runs the `portos-tray` beside `portos` for this (`--choose-agent`, `--settings`, `--usage`, `--tasks`, `--setup`, `--start-at-sign-in`, `--status`; see [the tray launcher](cli.md#the-tray-launcher-portos-tray)). Choose agent, Settings, Usage and Tasks and notes need the tray to be running, and the droid never starts one itself; where there is no tray (Linux, a build from source) or none runs, the items are greyed out and the menu says why: **The Port OS Wifedive tray isn't installed here** or **The Port OS Wifedive tray isn't running**. A tray that fails says why in the menu too.
 
 **The call button.** In the bottom-right corner of the window, a round button starts and ends calls. While the droid sleeps or waits it is green with a phone and is named **Talk**. From the click (or the wake word) until the session ends it is red with the phone turned down and is named **End call**. That includes **Connecting…**, so a call that is slow to connect can be cancelled. End call hangs up on the page, tells the worker (`POST /v1/ended` with `hang-up`), and the worker ends the session at once, even while the droid is thinking or speaking. The button then says **Call ended** and the droid goes back to sleep. The button is a real button: Tab reaches it, it shows a focus ring, Enter or Space presses it, and screen readers read its name. It does not drag the window, and it does not animate with **reduce motion** set. It is hidden while the droid sets up or signs in.
 
@@ -141,7 +143,7 @@ or the call ends.
 
 ### Grok Voice
 
-1. End any current call. Open **Droid settings…** and choose **Grok Voice (xAI)** under **Talk to**. You can also choose Grok during initial setup.
+1. On a new desktop installation, choose **Continue with Grok**. Running `wifedive grok` selects that path directly. Leave **Use Grok for background tasks** checked for app and device control. Clear it if you only have voice access. To switch later, end any current call and open **Droid settings…**. Choose **Grok Voice (xAI)** under **Talk to** and set **Background agent** to **Same as voice** or **Off** before verification.
 2. Choose **Sign in with your X or Grok account** when available. Follow the link and confirm the device code on xAI's page. Alternatively, choose **API key** and verify your xAI key. The tray checks the voice catalogue for calls and the selected model for background tasks before storing the credential. Model availability and actual billing depend on the xAI account. A failed check leaves the selected voice unchanged.
 3. Pick a voice such as **Eve** or **Ara**, or enter a custom voice ID. Select a speech model and speed, set your instructions, and review the search and reconnect options. **Save** applies your choices to the next call.
 4. Click the microphone next to **Ask Grok** (or **Talk** if you chose a different delegate) and allow microphone access. Talk over a reply to interrupt it. Click **Stop**, end the call or ask Grok to hang up.
@@ -166,6 +168,15 @@ A Grok voice with a ChatGPT agent or GPT Live with a Grok agent requires
 both accounts. GPT Realtime and Skydive keep their own agents. A call
 keeps its selected provider even if its network connection drops.
 
+When Grok Voice hands a request to the selected agent, that agent can receive
+recent words from this call, including corrections and typed requests. That
+includes ChatGPT if you chose it for background work. Each handoff includes at most 16 recent lines and 8,000 bytes of quoted
+context. It uses the latest matching transcript received before the handoff.
+If no matching words have arrived, the agent receives the task description.
+The agent can retain earlier messages in its conversation. Turning off
+**Transcribe as you speak** requests fewer updates during a turn.
+Transcription can be wrong. Check exact wording before sending a message.
+
 **Computer access** starts off on a new profile. Choose apps and grant
 access explicitly. This affects every local Port OS MCP client. It does
 not turn on remote control. On Mac use bundle IDs such as `com.apple.TextEdit`.
@@ -186,6 +197,24 @@ only for a requested snapshot and closes after capture. App-window images, reque
 and tool output can reach xAI when permitted. A session started by a
 published Port OS assistant route cannot authorize the Grok delegate to use
 your local MCP tools.
+
+**Use the right profile in the terminal.** In a full desktop archive the
+examples below use `portos`. The local Mac development installer needs
+`sh scripts/install_wifedive_mac.sh --grok` to include the droid.
+That app normally uses `~/.portos-grok`. For that install, define this
+function and use `wifedive_portos` wherever these examples say `portos`,
+including when storing a key or changing app permissions. If you launched
+with `--home`, set `PORTOS_HOME` to that same path first.
+
+```sh
+wifedive_portos() {
+  "$HOME/Applications/Wifedive.app/Contents/Resources/Grok/portos" \
+    --home "${PORTOS_HOME:-$HOME/.portos-grok}" "$@"
+}
+wifedive_portos agent doctor --grok
+```
+
+This example replaces the local app grant with just TextEdit, then removes it.
 
 ```sh
 portos agent computer-access --app com.apple.TextEdit
@@ -213,7 +242,7 @@ Refer to xAI for charges, including text, search and image inputs.
 
 End a call before changing providers. To go back, choose **GPT Live** or another configured voice in **Talk to**. If this profile needs ChatGPT sign-in, sign in with Codex and use `portos agent setup --copy-codex-auth` first. Your previous GPT voice stays separate.
 
-For terminal sign-in, run `portos agent grok-login` and follow the browser prompt. Account sign-in requires a build configured with an xAI OAuth client. A sign-in stores a refreshable grant under `private/xai/credential`. Port OS reads it at connection time and renews it near expiry. To remove the local grant, end your call and sign out in Settings or run `portos agent grok-logout`. This leaves the separate API key in the profile's secret store untouched.
+For terminal sign-in, run `wifedive grok --login` or `portos agent grok-login` and follow the browser prompt. Account sign-in requires a build configured with an xAI OAuth client. A sign-in stores a refreshable grant under `private/xai/credential`. Port OS reads it at connection time and renews it near expiry. To remove the local grant, end your call and sign out in Settings or run `portos agent grok-logout`. This leaves the separate API key in the profile's secret store untouched.
 
 To configure Grok in a shell where `XAI_API_KEY` is already set, run the following commands. The first stores the key locally. The second checks the stored key with xAI before switching.
 

@@ -60,7 +60,12 @@ continues. If a previous start stopped before apply, **Try again** applies the s
 
 ### 3.1 The tray's first window, with three more steps
 
-The tray's first window already shows Port OS starting, then lets the user choose their agent from a
+On a fresh profile, the tray asks which voice provider to use before starting the droid.
+**Continue with Grok** opens xAI sign-in or key verification. The user can clear **Use Grok for
+background tasks** to use voice alone. This path skips the ChatGPT and Skydive steps.
+Existing installations keep their provider.
+
+**Continue with ChatGPT** shows Port OS starting, then lets the user choose their agent from a
 carousel (each says hello in its voice when you click it; none greets by itself on a first install), check Codex and decide about the camera. wifedive keeps that
 window and its look, and adds three steps:
 
@@ -148,7 +153,10 @@ sign-in; the display grant is changed or revoked in Settings (owner ruling, 2026
 tasks, active, queued or done, with their notes, from the local store, opened as its own standard Port OS window like Usage) and **Report a problem** (saves a
 trace without secrets, §6).
 
-**Usage…** shows the ChatGPT plan windows, percent used, reset times, credits and any limit warning.
+On a Grok-only profile, **Usage…** shows a local estimate of voice minutes and calls for the UTC
+month. It explains that Wifedive cannot measure background task charges.
+
+For profiles using ChatGPT, **Usage…** shows the plan windows, percent used, reset times, credits and any limit warning.
 It refreshes on open, on focus and every 60 seconds. Wifedive closes its reader after each check.
 Live updates take precedence over older reads. If one arrives before a complete snapshot, the
 droid reads the plan again. A limit warning stays until Codex confirms recovery or you switch accounts.
