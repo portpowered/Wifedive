@@ -2,7 +2,7 @@
 //! its HTTP request and its access to the device before the visit can continue.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_voice::grok::agent::{self, Output, Tools};
@@ -93,6 +93,8 @@ pub(super) struct Background {
     job: Option<Job>,
     accept_after: Option<Instant>,
     latest_speech: Option<Instant>,
+    pub(super) handoff: Arc<Mutex<portos_voice::Handoff>>,
+    transcript_since: Option<Instant>,
 }
 
 pub(super) fn functions() -> [Value; 2] {
@@ -112,7 +114,7 @@ fn result(id: String, output: Value, respond: bool) -> Input {
 
 impl Background {
     pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
-        Self { device, delegate, job: None, accept_after: None, latest_speech: None }
+        Self { device, delegate, job: None, accept_after: None, latest_speech: None, handoff: Arc::default(), transcript_since: None }
     }
 
     pub(super) fn disclosed(&mut self) {
@@ -133,9 +135,33 @@ impl Background {
         Some(result(job.id, json!({"error":"Interrupted. Outcome unknown. Do not repeat the task."}), false))
     }
 
-    pub(super) fn spoken(&mut self, at: Instant) -> Option<Input> {
+    pub(super) fn spoken(&mut self, at: Instant, item: Option<&str>) -> Option<Input> {
         self.latest_speech = Some(at);
-        self.interrupt()
+        let interrupted = self.interrupt();
+        // Clear on an external hold, even across an immediate handback.
+        // A playback Clear also revokes action permits, but leaves the
+        // uninterrupted-control cutoff intact. Check the previous turn against it.
+        let mut words = self.handoff.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.transcript_since.is_some() && self.context_permit().is_none() {
+            words.clear();
+        }
+        self.transcript_since = Some(at);
+        if self.context_permit().is_some() {
+            words.speech_started(at, item);
+        }
+        interrupted
+    }
+
+    fn context_permit(&self) -> Option<u64> {
+        self.transcript_since.and_then(|since| self.device.response_permit(since))
+    }
+
+    /// Consent is scoped to the uninterrupted portion of this visit.
+    /// Exclude the automated disclosure, media while held and prior owners.
+    pub(super) fn transcript(&mut self, item: Option<&str>, assistant: bool, text: &str) {
+        if self.context_permit().is_some() {
+            self.handoff.lock().unwrap_or_else(PoisonError::into_inner).transcript(item, assistant, text);
+        }
     }
 
     pub(super) fn interrupt(&mut self) -> Option<Input> {
@@ -149,6 +175,8 @@ impl Background {
 
     pub(super) fn stop(&mut self) -> Option<Input> {
         self.accept_after = Some(Instant::now());
+        self.handoff.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.transcript_since = None;
         self.device.stop();
         self.cancel()
     }
@@ -182,11 +210,11 @@ impl Background {
         let reject = |reason: &str| json!({"error":reason});
         // response.done can arrive after cancellation or even after control
         // has been handed back. Never give such a response a fresh permit.
-        let permit = started
+        let permitted = started
             .filter(|at| self.accept_after.is_some_and(|cutoff| *at > cutoff))
             .filter(|at| self.latest_speech.is_none_or(|latest| *at >= latest))
-            .and_then(|at| self.device.response_permit(at));
-        let Some(permit) = permit else {
+            .and_then(|at| self.device.response_permit(at).map(|permit| (at, permit)));
+        let Some((started, permit)) = permitted else {
             return Some(result(id, reject("The device is unavailable. Do not retry."), false));
         };
         let task = arguments["task"]
@@ -202,7 +230,12 @@ impl Background {
         let Some(tools) = self.device.tools(permit) else {
             return Some(result(id, reject("No device tools."), true));
         };
-        let work = (self.delegate)(task.to_owned(), tools);
+        let prompt = self
+            .handoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prompt(task, started, |at| self.device.response_permit(at) == Some(permit));
+        let work = (self.delegate)(prompt, tools);
         let work =
             Box::pin(async move { tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err(Error::AgentOutcomeUnknown)) });
         self.job = Some(Job { id, permit, unknown_before: self.device.outcome_unknown(), work });

@@ -2,6 +2,8 @@
 //! policy. Providers own the wire protocol. Audio in both directions is
 //! mono, signed 16-bit little-endian PCM at [`SAMPLE_RATE`] Hz.
 pub mod grok;
+mod handoff;
+pub use handoff::Handoff;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -59,7 +61,11 @@ pub enum Event {
     Clear,
     /// Local observation of the start of a spoken user turn. The same
     /// timestamp is carried by the turn's tool calls.
-    SpeechStarted(std::time::Instant),
+    SpeechStarted {
+        at: std::time::Instant,
+        /// If present, ties late transcript snapshots to this utterance.
+        item: Option<String>,
+    },
     SpeechStopped,
     TranscriptDelta(String),
     Transcript {

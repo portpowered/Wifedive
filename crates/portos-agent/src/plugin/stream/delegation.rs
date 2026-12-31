@@ -62,6 +62,7 @@ pub(super) struct Work {
     agent: Option<Agent>,
     pending: Option<Pending>,
     cancelled_at: Option<Instant>,
+    handoff: portos_voice::Handoff,
     speech: bool,
     reconnecting: bool,
     ending: bool,
@@ -73,12 +74,30 @@ impl Work {
         Self { agent, ..Self::default() }
     }
 
+    pub(super) fn input(&mut self, input: &Input) {
+        if self.agent.is_some()
+            && let Input::Text { text, requested: Some(at) } = input
+        {
+            self.handoff.typed(*at, text);
+        }
+    }
+
     pub(super) fn activity(&mut self, event: &super::Output) -> bool {
         match event {
-            super::Output::SpeechStarted(_) => self.speech = true,
+            super::Output::SpeechStarted { at, item } => {
+                self.speech = true;
+                self.handoff.speech_started(*at, item.as_deref());
+            }
             super::Output::SpeechStopped => self.speech = false,
             super::Output::Reconnecting(on) => self.reconnecting = *on,
-            super::Output::Transcript { assistant: true, .. } => self.awaiting_speech = false,
+            super::Output::Transcript { item, assistant, text } => {
+                if *assistant {
+                    self.awaiting_speech = false;
+                }
+                if self.agent.is_some() {
+                    self.handoff.transcript(item.as_deref(), *assistant, text);
+                }
+            }
             _ => {}
         }
         self.active()
@@ -101,9 +120,9 @@ impl Work {
     }
 
     pub(super) fn submit(&mut self, id: String, arguments: &Value, started: Option<Instant>) -> Option<Input> {
-        if started.is_none_or(|at| self.cancelled_at.is_some_and(|cutoff| at <= cutoff)) {
+        let Some(started) = started.filter(|at| self.cancelled_at.is_none_or(|cutoff| *at > cutoff)) else {
             return Some(Input::ToolResult { id, output: json!({"ok":false,"error":"Expired request. Do not repeat."}), respond: false });
-        }
+        };
         let refused = |message| Input::ToolResult { id: id.clone(), output: json!({"ok":false,"error":message}), respond: true };
         let Some(agent) = &self.agent else { return Some(refused("The agent is disabled for this call.")) };
         if self.pending.is_some() {
@@ -113,12 +132,13 @@ impl Work {
         else {
             return Some(refused("A task is required."));
         };
-        self.pending = Some(Pending { id, result: (agent.ask)(task.to_string()) });
+        self.pending = Some(Pending { id, result: (agent.ask)(self.handoff.prompt(task, started, |_| true)) });
         None
     }
 
     pub(super) fn cancel(&mut self) -> Option<Input> {
         self.cancelled_at = Some(Instant::now());
+        self.handoff.clear();
         let pending = self.pending.take()?;
         self.awaiting_speech = true;
         if let Some(brain) = self.agent.as_ref().and_then(|a| a.brain.clone()) {

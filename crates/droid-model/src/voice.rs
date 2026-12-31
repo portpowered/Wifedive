@@ -98,6 +98,7 @@ impl<P: Provider> Model for VoiceModel<P> {
             (Some(_), None) => return Err(ModelError::Setup("No device for the voice agent".into())),
             (None, _) => None,
         };
+        let handoff = background.as_ref().map(|agent| Arc::clone(&agent.handoff));
         let provider = (self.provider)(std::mem::take(&mut setup.instructions), tools);
         let (opened, opening) = sync_channel(1);
         let (state, latest) = watch::channel(Status::default());
@@ -137,7 +138,7 @@ impl<P: Provider> Model for VoiceModel<P> {
         let thread = std::thread::Builder::new().name("droid-voice".into()).spawn(run).map_err(|e| ModelError::Setup(e.to_string()))?;
         let result = opening.recv().unwrap_or(Err(ModelError::Ended));
         match result.and_then(|input| if stop.is_stopped() { Err(ModelError::Ended) } else { Ok(input) }) {
-            Ok(input) => Ok(Box::new(Call { input, state: latest, stop, thread: Some(thread) })),
+            Ok(input) => Ok(Box::new(Call { input, state: latest, stop, thread: Some(thread), handoff })),
             Err(e) => {
                 let _ = thread.join();
                 Err(e)
@@ -154,6 +155,7 @@ struct Status {
 
 struct Call {
     input: mpsc::Sender<Input>,
+    handoff: Option<Arc<std::sync::Mutex<portos_voice::Handoff>>>,
     state: watch::Receiver<Status>,
     stop: Stop,
     thread: Option<JoinHandle<()>>,
@@ -172,10 +174,17 @@ impl ModelCall for Call {
         if text.trim().is_empty() || text.len() > portos_voice::MAX_TEXT_BYTES {
             return Err(ModelError::Setup("Invalid voice input".into()));
         }
-        self.input.try_send(Input::Text { text: text.into(), requested }).map_err(|e| match e {
+        let slot = self.input.try_reserve().map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => ModelError::Unavailable("The call is behind".into()),
             mpsc::error::TrySendError::Closed(_) => ModelError::Ended,
-        })
+        })?;
+        // Record only accepted requests, before their response can arrive.
+        // Disclosure and status lines have no user origin.
+        if let (Some(handoff), Some(at)) = (&self.handoff, requested) {
+            handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).typed(at, text);
+        }
+        slot.send(Input::Text { text: text.into(), requested });
+        Ok(())
     }
 
     fn state(&self) -> CallState {
@@ -412,7 +421,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                     id, output: json!({"error":"Wait for the automated assistant greeting to finish."}), respond: false,
                 })?,
                 Event::Clear => return Ok(false),
-                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::SpeechStarted(_) | Event::SpeechStopped => {}
+                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::SpeechStarted { .. } | Event::SpeechStopped => {}
             },
             _ = clock.tick() => {
                 let now = Instant::now();
@@ -495,16 +504,21 @@ async fn talk(
                     speaking = false;
                     state.send_modify(|s| s.call.speech += 1);
                 }
-                Event::SpeechStarted(at) => {
+                Event::SpeechStarted { at, item } => {
                     speaking = true;
-                    if let Some(cancelled) = background.as_mut().and_then(|agent| agent.spoken(at)) {
+                    if let Some(cancelled) = background.as_mut().and_then(|agent| agent.spoken(at, item.as_deref())) {
                         send(cancelled)?;
                         state.send_modify(|s| s.call.thinking = false);
                     }
                     state.send_modify(|s| s.call.speech += 1);
                 }
                 Event::AudioCompleted { .. } | Event::TranscriptDelta(_) => {}
-                Event::Transcript { .. } => state.send_modify(|s| s.call.speech += 1),
+                Event::Transcript { item, assistant, text } => {
+                    if let Some(agent) = &mut background {
+                        agent.transcript(item.as_deref(), assistant, &text);
+                    }
+                    state.send_modify(|s| s.call.speech += 1);
+                }
                 Event::ToolCall { id, name, arguments, started } => {
                     if name == "end_call" {
                         goodbye = Some(Instant::now());

@@ -48,7 +48,7 @@ impl Provider for Fake {
                         let _ = device.hear(&[0; 960]);
                     }
                     if pcm.as_chunks::<2>().0.iter().any(|pair| i16::from_le_bytes(*pair) > 11_000) {
-                        events.send(Event::SpeechStarted(Instant::now())).await.unwrap();
+                        events.send(Event::SpeechStarted { at: Instant::now(), item: None }).await.unwrap();
                         events.send(Event::Clear).await.unwrap();
                         events.send(Event::SpeechStopped).await.unwrap();
                     }
@@ -118,16 +118,21 @@ impl Visit {
         Self { rig, events, messages, heard, ticks, mic }
     }
 
-    fn greet(&self) {
+    fn greet(&self) -> Instant {
         self.send(Event::Audio { item: Some("intro".into()), pcm: 600i16.to_le_bytes().repeat(3200) });
         self.send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         self.send(Event::AudioCompleted { item: "intro".into() });
         self.rig.ready();
-        assert!(matches!(self.messages.recv_timeout(DEADLINE).unwrap(), Input::Text {text:t,..} if t.contains(TASK)));
+        let (text, requested) = match self.messages.recv_timeout(DEADLINE).unwrap() {
+            Input::Text { text, requested: Some(at) } => (text, at),
+            _ => unreachable!("expected the owner's request"),
+        };
+        assert!(text.contains(TASK));
         if self.mic.lock().unwrap().is_some() {
             assert!(self.rig.device.hear(&[500; 4800]));
             until("open microphone", || self.heard.load(Ordering::Relaxed) > 0);
         }
+        requested
     }
 
     fn send(&self, event: Event) {
@@ -169,7 +174,7 @@ impl Visit {
         assert_eq!(self.rig.live.calls(), 0, "no ChatGPT connection");
         assert!(!self.rig.path().join("recordings").exists());
         let kept = format!("{:?}{:?}{:?}", self.rig.recorded("logs"), self.rig.recorded("traces"), self.rig.events());
-        for private in [TASK, "Private note", "Be kind to the cat", "image/png", "Secret answer", GREETING] {
+        for private in [TASK, "Visitor phrase", "Private note", "Be kind to the cat", "image/png", "Secret answer", GREETING] {
             assert!(!kept.contains(private), "{private} leaked to the trace");
         }
         self.rig
@@ -191,12 +196,36 @@ async fn look(tools: &mut VoiceTools) -> Value {
 }
 
 #[test]
+fn typed_owner_words_follow_their_turn_and_exclude_the_disclosure() {
+    let visit = Visit::start(
+        Plan::default(),
+        |rig| rig.device.stream(),
+        |task, _| async move {
+            assert!(task.contains(TASK) && task.ends_with("\nCurrent task\nFind the bag"));
+            assert!(!task.contains(GREETING));
+            Ok("Secret answer".into())
+        },
+    );
+    let at = visit.greet();
+    visit.send(Event::ToolCall {
+        id: "owner".into(),
+        name: "background_agent".into(),
+        arguments: json!({"task":"Find the bag"}),
+        started: Some(at),
+    });
+    assert_eq!(visit.result("owner"), (json!({"result":"Secret answer"}), true));
+    assert_eq!(visit.finish().moves(), 0);
+}
+
+#[test]
 fn observation_is_available_by_default_and_a_visitor_cannot_enable_motion_or_other_tools() {
     let visit = Visit::start(
         Plan::default(),
         |rig| rig.device.stream(),
         |task, mut tools| async move {
-            assert_eq!(task, TASK);
+            assert!(task.ends_with(&format!("\nCurrent task\n{TASK}")));
+            assert!(task.contains("Visitor phrase with a correction") && task.contains("use the label"));
+            assert!(!task.contains("first draft") && !task.contains(GREETING));
             assert_eq!(tools.definitions().len(), 1);
             assert_eq!(tools.definitions()[0]["name"], "view_camera");
             let id = look(&mut tools).await;
@@ -217,7 +246,18 @@ fn observation_is_available_by_default_and_a_visitor_cannot_enable_motion_or_oth
     visit.greet();
     visit.tool("forged", "background_agent", json!({"task":TASK,"allowMovement":true}));
     assert!(visit.result("forged").0["error"].is_string());
-    visit.ask("view", TASK);
+    let say = |item: &str, text: &str| {
+        let at = Instant::now();
+        visit.send(Event::SpeechStarted { at, item: Some(item.into()) });
+        visit.send(Event::Clear);
+        visit.send(Event::SpeechStopped);
+        visit.send(Event::Transcript { item: Some(item.into()), assistant: false, text: text.into() });
+        at
+    };
+    say("one", "Visitor phrase: use the label");
+    let at = say("two", "Visitor phrase first draft");
+    visit.send(Event::Transcript { item: Some("two".into()), assistant: false, text: "Visitor phrase with a correction".into() });
+    visit.send(Event::ToolCall { id: "view".into(), name: "background_agent".into(), arguments: json!({"task":TASK}), started: Some(at) });
     assert_eq!(visit.result("view"), (json!({"result":"Secret answer"}), true));
     assert!(visit.rig.device.hear(&vec![5000; 48_000]));
     until("the device microphone", || visit.heard.load(Ordering::Relaxed) > 0);
@@ -367,7 +407,8 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     assert_eq!(visit.rig.port_os.status(), Some(RunStatus::Paused));
     assert!(!visit.result("old").1);
     let during = Instant::now();
-    visit.send(Event::SpeechStarted(during));
+    visit.send(Event::SpeechStarted { at: during, item: Some("before".into()) });
+    visit.send(Event::Transcript { item: None, assistant: false, text: "Visitor phrase on hold".into() });
     visit.send(Event::Clear);
     visit.ask("held", "do something now");
     assert!(!visit.result("held").1);
@@ -379,9 +420,10 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     visit.late(Some(during));
     visit.late(None);
     let fresh = Instant::now();
-    visit.send(Event::SpeechStarted(fresh));
+    visit.send(Event::SpeechStarted { at: fresh, item: Some("after".into()) });
     visit.send(Event::Clear);
     visit.send(Event::SpeechStopped);
+    visit.send(Event::Transcript { item: Some("before".into()), assistant: false, text: "Visitor phrase delayed".into() });
     visit.send(Event::ToolCall {
         id: "fresh".into(),
         name: "background_agent".into(),

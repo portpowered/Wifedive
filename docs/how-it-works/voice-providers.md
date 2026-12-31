@@ -87,6 +87,25 @@ or greeting has no such authority. The host rejects stale work before checking
 arguments, then checks device permission again at each action. When one reply
 contains both a stop and a new task, it handles the stop first.
 
+Both hosts use [`Handoff`](../../crates/portos-voice/src/handoff.rs) to quote
+up to 16 recent lines within 8,000 bytes. Use the same timestamp for
+`Event::SpeechStarted` and its tool calls, or for a typed `Input::request`
+and its reply. Later turns stay out of an earlier task, and corrections
+replace previous snapshots of that utterance. If no matching words have
+arrived, the agent gets the task alone. The excerpt is user input. It
+confers no authority. During a device visit the host rechecks uninterrupted
+control for each line. Cancelling work also discards the pending excerpt.
+
+## Why resumption ends at hangup
+
+A connection failure can resume a call under the same credential with its
+original task and replay protections intact. An idle timeout ends the call.
+A subsequent wake starts fresh. The wake word cannot establish who is
+speaking, and a new agent would have lost any record of an action whose
+outcome was uncertain. Sharing the previous conversation ID at that point
+could disclose private history or cause the agent to repeat an action.
+Each RTC visit also needs its own device authorization and greeting.
+
 ## Credentials and validation
 
 Desktop accepts the `xai-api-key` instance secret or the user's device-code

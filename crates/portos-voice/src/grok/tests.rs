@@ -78,8 +78,8 @@ async fn duplex_audio_text_interruption_and_teardown() {
         assert_eq!(session.next().await.unwrap(), Event::Audio { item: Some("sound".into()), pcm: vec![0, 1, 2, 3] });
         send(&mut peer, json!({"type":"response.output_audio_transcript.delta","delta":"hi"})).await.unwrap();
         assert_eq!(session.next().await.unwrap(), Event::TranscriptDelta("hi".into()));
-        send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
-        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted(_)));
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started","item_id":"mic-1"})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { item: Some(id), .. } if id == "mic-1"));
         assert_eq!(session.next().await.unwrap(), Event::Clear);
         session.input.send(Input::Truncate { item: "sound".into(), played_ms: 10 }).await.unwrap();
         assert_eq!(
@@ -105,7 +105,7 @@ async fn tools_execute_once_on_completed_responses_and_results_continue_the_turn
         send(&mut peer, json!({"type":"response.output_item.done","item":tool})).await.unwrap();
         send(&mut peer, json!({"type":"response.done","response":{"status":"cancelled","output":[tool]}})).await.unwrap();
         send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
-        let Event::SpeechStarted(before) = session.next().await.unwrap() else { unreachable!("speech start") };
+        let Event::SpeechStarted { at: before, .. } = session.next().await.unwrap() else { unreachable!("speech start") };
         assert_eq!(session.next().await.unwrap(), Event::Clear);
         let cutoff = Instant::now();
         send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
@@ -159,7 +159,7 @@ async fn stale_output_cannot_play_audio_or_release_a_different_responses_tool() 
     ] {
         state.handle(&event, &tx).await.unwrap();
     }
-    assert!(matches!(rx.try_recv().unwrap(), Event::SpeechStarted(_)));
+    assert!(matches!(rx.try_recv().unwrap(), Event::SpeechStarted { .. }));
     assert_eq!(rx.try_recv().unwrap(), Event::Clear);
     assert!(rx.try_recv().is_err());
     assert!(state.delivered.is_empty());
@@ -173,7 +173,7 @@ async fn text_racing_a_vad_response_defers_only_the_response_request() {
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
         assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
         send(&mut peer, json!({"type":"input_audio_buffer.speech_started"})).await.unwrap();
-        let Event::SpeechStarted(start) = session.next().await.unwrap() else { unreachable!("speech start") };
+        let Event::SpeechStarted { at: start, .. } = session.next().await.unwrap() else { unreachable!("speech start") };
         assert_eq!(session.next().await.unwrap(), Event::Clear);
         send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
         assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
@@ -255,7 +255,7 @@ async fn a_notification_cannot_authorize_work_and_duplicate_starts_cannot_undo_i
         state.handle(&event, &tx).await.unwrap();
     }
     assert!(matches!(rx.try_recv().unwrap(), Event::ToolCall { started: None, .. }));
-    assert!(matches!(rx.try_recv().unwrap(), Event::SpeechStarted(_)));
+    assert!(matches!(rx.try_recv().unwrap(), Event::SpeechStarted { .. }));
     assert_eq!(rx.try_recv().unwrap(), Event::Clear);
     assert!(rx.try_recv().is_err());
 }

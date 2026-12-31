@@ -33,8 +33,8 @@ impl Provider for Local {
         events.send(Output::Ready).await.map_err(|_| Error::Disconnected)?;
         while let Some(input) = inputs.recv().await {
             let event = match input {
-                Input::Text { text, .. } if text == "delegate" => Output::ToolCall {
-                    started: Some(std::time::Instant::now()),
+                Input::Text { text, requested } if text == "delegate" => Output::ToolCall {
+                    started: requested,
                     id: "work-id".into(),
                     name: "background_agent".into(),
                     arguments: json!({"task":"observe a counter"}),
@@ -223,7 +223,8 @@ async fn streamed_voice_uses_one_socket_and_stops_with_its_session() {
                 let agent = super::super::stream::delegation::Agent::synthetic(Arc::new(move |task| {
                     let permit = permit.clone();
                     Box::pin(async move {
-                        assert_eq!(task, "observe a counter");
+                        assert!(task.contains(r#""speaker":"user","text":"delegate""#));
+                        assert!(task.ends_with("\nCurrent task\nobserve a counter"));
                         permit.notified().await;
                         Ok("one".to_owned())
                     })

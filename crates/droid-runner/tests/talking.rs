@@ -363,7 +363,7 @@ mod audio_only {
         let mic = next(&mut inputs, |i| matches!(i, Input::Audio(pcm) if pcm.iter().any(|b| *b != 0)));
         assert!(matches!(mic, Input::Audio(pcm) if pcm.len() == 640 && pcm.ends_with(&6000i16.to_le_bytes())));
         let say = |e| events.blocking_send(e).unwrap();
-        say(Event::SpeechStarted(std::time::Instant::now()));
+        say(Event::SpeechStarted { at: std::time::Instant::now(), item: None });
         say(Event::SpeechStopped);
         say(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         say(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) });

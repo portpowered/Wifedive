@@ -432,7 +432,8 @@ impl State {
                 // before the server sends speech_stopped.
                 self.spoken = None;
                 let at = *self.speaking.get_or_insert_with(Instant::now);
-                emit(events, Event::SpeechStarted(at)).await?;
+                let item = e["item_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 256).map(str::to_owned);
+                emit(events, Event::SpeechStarted { at, item }).await?;
                 Event::Clear
             }
             "input_audio_buffer.speech_stopped" => {

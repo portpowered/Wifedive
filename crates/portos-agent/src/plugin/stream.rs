@@ -175,6 +175,7 @@ impl Actor {
                         }
                         input = socket.read() => {
                             let Some(input) = input? else { return Ok(()) };
+                            work.input(&input);
                             enqueue(&call, input)?;
                         }
                         output = call.next() => {
@@ -245,7 +246,7 @@ async fn relay(
             return Ok(Some(Update::Working(working)));
         }
         Output::AudioCompleted { .. } => return Ok(None),
-        Output::SpeechStarted(_) | Output::SpeechStopped => return Ok(Some(Update::Working(working))),
+        Output::SpeechStarted { .. } | Output::SpeechStopped => return Ok(Some(Update::Working(working))),
         Output::Audio { item: id, pcm } => {
             if id != *item {
                 socket.send(text(json!({"type":"item","id":id}))).await?;
