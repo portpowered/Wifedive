@@ -30,7 +30,7 @@ sys.dont_write_bytecode = True
 
 import cast_discovery  # noqa: E402
 import castv2  # noqa: E402
-from fake_cast import CONNECTION, DEFAULT_MEDIA_RECEIVER, RECEIVER, MEDIA, FakeCast, FakeResponder  # noqa: E402
+from fake_cast import CONNECTION, DEFAULT_MEDIA_RECEIVER, RECEIVER, MEDIA, VIEWER, VIEWER_APP, FakeCast, FakeResponder  # noqa: E402
 
 PREFIX = "port1/systems/zero/capability-interfaces/"
 
@@ -259,6 +259,31 @@ class CastTests(unittest.TestCase):
         self.assertEqual([p["type"] for _, p in tv.commands], ["LAUNCH", "LOAD", "LOAD"])
         self.assertEqual(tv.commands[-1][1]["media"]["streamType"], "LIVE")
 
+    def test_play_uri_tells_the_receiver_what_kind_of_video_stream_it_is(self):
+        tv = self.device()
+        w, (native,) = self.started(tv)
+        for uri, content_type in (
+            ("https://example.com/live/index.m3u8", "application/x-mpegurl"),
+            ("https://example.com/LIVE.M3U8?token=a.mp3", "application/x-mpegurl"),
+            ("https://example.com/live/manifest.mpd", "application/dash+xml"),
+            ("https://example.com/clip.mp4", "video/mp4"),
+        ):
+            self.ok(w.dispatch(native, "media-player/play-uri", {"uri": uri, "sourceType": "LIVE_STREAM"}))
+            media = [p for _, p in self.commands(tv, MEDIA) if p["type"] == "LOAD"][-1]["media"]
+            self.assertEqual((media["contentId"], media["contentType"], media["streamType"]), (uri, content_type, "LIVE"))
+
+    def test_play_uri_takes_plain_http_only_from_this_network_and_only_when_allowed(self):
+        tv = self.device()
+        local = {"uri": "http://192.168.1.20:8080/live.m3u8", "sourceType": "LIVE_STREAM"}
+        w, (native,) = self.started(tv)
+        self.assertEqual(self.error(w.dispatch(native, "media-player/play-uri", local))[0], "INVALID_PARAMS")
+        w, (native,) = self.started(tv, allow_local_http=True)
+        for uri in ("http://example.com/a.m3u8", "http://93.184.215.14/a.m3u8", "http://127.0.0.1/a.m3u8", "http://169.254.169.254/a", "http://nas.local/a.m3u8", "http://me:pw@192.168.1.20/a.m3u8", "file:///a.m3u8"):
+            self.assertEqual(self.error(w.dispatch(native, "media-player/play-uri", {"uri": uri}))[0], "INVALID_PARAMS", uri)
+        self.assertEqual(self.commands(tv), [])
+        self.ok(w.dispatch(native, "media-player/play-uri", local))
+        self.assertEqual(self.commands(tv, MEDIA)[-1][1]["media"]["contentId"], local["uri"])
+
     def test_play_uri_leaves_the_media_receiver_playing_until_stopped(self):
         tv = self.device()
         w, [native] = self.started(tv)
@@ -447,6 +472,62 @@ class CastTests(unittest.TestCase):
         w = Worker(self)
         reply = w.start({"hosts": [], "close_when_done": "yes"})
         self.assertEqual(reply["error"]["data"]["type"], "INVALID_CONFIG", reply)
+
+    def test_a_live_view_opens_the_page_and_passes_the_offer_and_the_answer(self):
+        tv = self.device()
+        stun = ["stun:stun.example.com:3478"]
+        w, (native,) = self.started(tv, viewer_app_id=VIEWER_APP.lower(), viewer_stun=stun)
+        route = w.routes()[native]
+        viewer = next(i for i in route["interfaces"] if i["name"] == PREFIX + "rtc-viewer")
+        self.assertEqual(viewer["configuration"]["offerModes"], ["ENDPOINT_OFFER"])
+        self.assertEqual(route["attributes"]["viewing-state"], {"state": "IDLE"})
+
+        reply = w.dispatch(native, "rtc-viewer/view-session-for-answer", {"viewId": "v1", "title": "Droid", "maxDuration": 60})
+        message = reply["result"]["response"]
+        self.assertEqual((message["header"]["name"], message["body"]["offer"]), ("viewing-offer-generated", {"format": "SDP", "value": "v=0 offer"}), reply)
+        self.assertIn("answerDeadline", message["body"])
+        launch, offer = self.commands(tv)
+        self.assertEqual(launch, (RECEIVER, {"type": "LAUNCH", "appId": VIEWER_APP}))
+        self.assertEqual(offer, (VIEWER, {"type": "OFFER", "viewId": "v1", "title": "Droid", "maxDuration": 60, "answerSeconds": 35, "iceServers": [{"urls": stun}]}))
+
+        reply = w.dispatch(native, "rtc-viewer/complete-viewing-with-answer", {"viewId": "v1", "answer": {"format": "SDP", "value": "v=0 answer"}})
+        self.assertEqual(reply["result"]["response"]["header"]["name"], "viewing-answer-accepted", reply)
+        self.assertEqual(self.commands(tv, VIEWER)[-1][1], {"type": "ANSWER", "viewId": "v1", "sdp": "v=0 answer"})
+        self.assertEqual(w.notification("attributes/changed")["params"]["attributes"]["viewing-state"], {"state": "PLAYING", "viewId": "v1"})
+        self.assertNotIn(tv.app["transportId"], tv.closes)  # A CLOSE would end the page.
+
+        # Another view's ID closes nothing; this one's closes the page.
+        self.ok(w.dispatch(native, "rtc-viewer/stop-viewing", {"viewId": "other"}))
+        self.assertIsNotNone(tv.app)
+        self.ok(w.dispatch(native, "rtc-viewer/stop-viewing", {"viewId": "v1"}))
+        self.assertIsNone(tv.app)
+        self.ok(w.dispatch(native, "rtc-viewer/stop-viewing", {"viewId": "v1"}))
+
+    def test_a_live_view_that_cannot_go_on_says_why(self):
+        tv = self.device()
+        w, (native,) = self.started(tv, viewer_app_id=VIEWER_APP)
+        answer = {"viewId": "v1", "answer": {"format": "SDP", "value": "v=0"}}
+        for ref, bad in (
+            ("view-session-for-answer", {}),
+            ("view-session-for-answer", {"viewId": "v1", "maxDuration": 0}),
+            ("complete-viewing-with-answer", {"viewId": "v1"}),
+            ("stop-viewing", {"viewId": "x" * 65}),
+        ):
+            self.assertEqual(self.error(w.dispatch(native, "rtc-viewer/" + ref, bad))[0], "INVALID_PARAMS", bad)
+        self.assertEqual(self.error(w.dispatch(native, "rtc-viewer/complete-viewing-with-answer", answer)), ("CONFLICT", "NO_VIEW"))
+        self.assertEqual(self.commands(tv), [])
+        self.assertIn("result", w.dispatch(native, "rtc-viewer/view-session-for-answer", {"viewId": "v2"}))
+        self.assertEqual(self.error(w.dispatch(native, "rtc-viewer/complete-viewing-with-answer", answer)), ("CONFLICT", "NO_VIEW"))
+        tv.refuse_next = "NO_WEBRTC"
+        self.assertEqual(self.error(w.dispatch(native, "rtc-viewer/view-session-for-answer", {"viewId": "v3"})), ("UNAVAILABLE", "NO_WEBRTC"))
+
+    def test_without_a_page_no_device_shows_a_live_view(self):
+        tv = self.device()
+        w, (native,) = self.started(tv)
+        self.assertNotIn(PREFIX + "rtc-viewer", [i["name"] for i in w.routes()[native]["interfaces"]])
+        self.assertEqual(self.error(w.dispatch(native, "rtc-viewer/view-session-for-answer", {"viewId": "v1"}))[0], "UNSUPPORTED")
+        for bad in ({"viewer_app_id": "nope"}, {"viewer_stun": ["turn:relay.example.com"]}):
+            self.assertEqual(self.error(Worker(self).start(dict({"hosts": [tv.host]}, **bad)))[0], "INVALID_CONFIG", bad)
 
     def test_a_refused_command_changed_nothing_and_a_lost_answer_is_outcome_unknown(self):
         tv = self.device()

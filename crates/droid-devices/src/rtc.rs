@@ -28,7 +28,7 @@ const SIM_FPS: u32 = 15;
 /// paced audio lane to the robot's speaker.
 pub struct RtcCamera {
     session: Arc<ViewerSession>,
-    latest: Arc<Mutex<Option<CameraFrame>>>,
+    latest: Arc<Mutex<Option<(CameraFrame, u32)>>>,
     frames: Arc<AtomicU64>,
     sound: SyncSender<Vec<i16>>,
     playing: Arc<AtomicBool>,
@@ -125,6 +125,17 @@ impl RtcCamera {
         self.session.on_packet(f);
     }
 
+    /// The newest picture and the camera's own (RTP, 90 kHz) time of it, which is even where the pictures come in bursts.
+    #[must_use]
+    pub fn latest_timed(&self) -> Option<(CameraFrame, u32)> {
+        self.latest.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Asks the camera for a keyframe.
+    pub fn request_keyframe(&self) {
+        self.session.request_keyframe();
+    }
+
     /// The robot's microphone: decoded 48 kHz mono audio. The first call takes it.
     #[must_use]
     pub fn microphone(&self) -> Receiver<skydive_rtc::AudioChunk> {
@@ -151,7 +162,7 @@ impl Drop for RtcCamera {
 
 impl Camera for RtcCamera {
     fn latest(&self) -> Option<CameraFrame> {
-        self.latest.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.latest_timed().map(|(frame, _)| frame)
     }
 }
 
@@ -173,12 +184,12 @@ impl Speaker for RtcCamera {
     }
 }
 
-fn receive(rx: &Receiver<skydive_rtc::VideoFrame>, latest: &Mutex<Option<CameraFrame>>, frames: &AtomicU64, stop: &AtomicBool) {
+fn receive(rx: &Receiver<skydive_rtc::VideoFrame>, latest: &Mutex<Option<(CameraFrame, u32)>>, frames: &AtomicU64, stop: &AtomicBool) {
     while !stop.load(Ordering::Acquire) {
         match rx.recv_timeout(POLL) {
             Ok(f) => {
                 let frame = CameraFrame { rgba: Arc::new(f.rgba), width: f.width, height: f.height, captured: f.received };
-                *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+                *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((frame, f.rtp_time));
                 frames.fetch_add(1, Ordering::Relaxed);
             }
             Err(RecvTimeoutError::Timeout) => {}

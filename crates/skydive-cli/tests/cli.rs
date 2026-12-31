@@ -401,3 +401,66 @@ fn picture_holds_need_the_timing_test() {
     let out = run(&["run", "--race", "--hold-picture-ms", "0,5"]);
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
 }
+
+/// One HTTP request to the stream's server: the reply's head and body.
+fn fetch(method: &str, url: &str) -> (String, Vec<u8>) {
+    use std::io::{Read as _, Write as _};
+    let (host, path) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(stream, "{method} /{path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://www.gstatic.com\r\n\r\n").unwrap();
+    let mut reply = Vec::new();
+    // A connection that is not answered may end in a reset.
+    let _ = stream.read_to_end(&mut reply);
+    let Some(end) = reply.windows(4).position(|w| w == b"\r\n\r\n") else { return (String::new(), reply) };
+    (String::from_utf8_lossy(&reply[..end]).into_owned(), reply[end + 4..].to_vec())
+}
+
+/// `wifedive stream` until its stream is ready: the running program and the stream's address.
+fn streaming(to: &str, more: &[&str]) -> (Child, std::io::BufReader<std::process::ChildStdout>, String) {
+    use std::io::BufRead as _;
+    let mut c = bin();
+    c.args(["stream", "--simulate", "--host", "127.0.0.1", "--to", to, "--seconds", "20"]).args(more);
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    // The run ends by itself after its seconds, so this does too.
+    out.read_line(&mut line).unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(ready["event"], "ready", "{line}");
+    (child, out, ready["url"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_camera_is_served_as_an_hls_stream() {
+    let (mut child, _out, url) = streaming("127.0.0.1", &[]);
+    let (head, list) = fetch("GET", &url);
+    let list = String::from_utf8(list).unwrap();
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("Access-Control-Allow-Origin: *"), "{head}");
+    assert!(list.starts_with("#EXTM3U") && !list.contains("#EXT-X-ENDLIST"), "{list}");
+    let base = url.strip_suffix("live.m3u8").unwrap();
+    let segment = list.lines().find(|l| l.strip_suffix(".ts").is_some()).unwrap();
+    let (head, data) = fetch("GET", &format!("{base}{segment}"));
+    assert!(head.contains("Content-Type: video/mp2t"), "{head}");
+    assert!(data.len() > 188 && data.len() % 188 == 0 && data.chunks(188).all(|p| p[0] == 0x47), "{} bytes", data.len());
+    let (host, _) = url.strip_prefix("http://").unwrap().split_once('/').unwrap();
+    for (method, url, status) in [
+        ("GET", format!("http://{host}/live.m3u8"), "404"),
+        ("GET", format!("{base}999999.ts"), "404"),
+        ("OPTIONS", url.clone(), "204"),
+        ("POST", url.clone(), "405"),
+    ] {
+        let (head, _) = fetch(method, &url);
+        assert!(head.starts_with(&format!("HTTP/1.1 {status}")), "{method} {url}: {head}");
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn a_stream_answers_only_the_player_it_is_for() {
+    let (mut child, _out, url) = streaming("192.0.2.7", &["--max-size", "320x180"]);
+    assert_eq!(fetch("GET", &url), (String::new(), Vec::new()));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

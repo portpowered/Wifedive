@@ -36,6 +36,8 @@ MEDIA = "urn:x-cast:com.google.cast.media"
 CONNECTION = "urn:x-cast:com.google.cast.tp.connection"
 HEARTBEAT = "urn:x-cast:com.google.cast.tp.heartbeat"
 DEFAULT_MEDIA_RECEIVER = "CC1AD845"
+VIEWER = "urn:x-cast:com.portos.viewer"
+VIEWER_APP = "0A1B2C3D"  # the live view page, as registered with Google
 
 
 def _uvarint(n: int) -> bytes:
@@ -92,6 +94,7 @@ class FakeCast:
         self.volume = {"controlType": "fixed" if fixed_volume else "attenuation", "level": volume, "muted": muted, "stepInterval": 0.01}
         self.app: Optional[Dict[str, Any]] = None
         self.media: Optional[Dict[str, Any]] = None
+        self.view: Dict[str, Any] = {"state": "IDLE"}  # what the live view page shows
         self.commands: List[Tuple[str, Dict[str, Any]]] = []
         self.connections = 0
         self.open = 0  # connections not yet closed
@@ -174,7 +177,7 @@ class FakeCast:
     def _app(self, app_id: str, name: str, media: bool = True) -> Dict[str, Any]:
         self.launches += 1
         session = f"session-{app_id}-{self.launches}"
-        namespaces = [{"name": "urn:x-cast:com.google.cast.debugoverlay"}] + ([{"name": MEDIA}] if media else [])
+        namespaces = [{"name": "urn:x-cast:com.google.cast.debugoverlay"}] + ([{"name": MEDIA}] if media else []) + ([{"name": VIEWER}] if app_id == VIEWER_APP else [])
         return {"appId": app_id, "displayName": name, "sessionId": session, "transportId": f"transport-{session}", "namespaces": namespaces, "isIdleScreen": False}
 
     @staticmethod
@@ -303,6 +306,8 @@ class FakeCast:
                 return None  # No app has this transport: nothing answers.
             if kind == "GET_STATUS":
                 return self._media_status()
+            if namespace == VIEWER:
+                return self._viewer(destination, p)
             self.commands.append((namespace, {k: v for k, v in p.items() if k != "requestId"}))
             if self.drop_next:
                 self.drop_next = False
@@ -316,8 +321,8 @@ class FakeCast:
                 self.volume.update({k: v for k, v in p["volume"].items() if k in ("level", "muted")})
                 return self._receiver_changed()
             if namespace == RECEIVER and kind == "LAUNCH":
-                self.app = self._app(p["appId"], "Default Media Receiver")
-                self.media = None
+                self.app = self._app(p["appId"], "Live view" if p["appId"] == VIEWER_APP else "Default Media Receiver")
+                self.media, self.view = None, {"state": "IDLE"}
                 return self._receiver_changed()
             if namespace == RECEIVER and kind == "STOP":
                 self.app, self.media = None, None
@@ -336,6 +341,25 @@ class FakeCast:
                     self.media = None
                     return self._media_changed()
             return {"type": "INVALID_REQUEST", "reason": "INVALID_COMMAND"}
+
+
+    def _viewer(self, destination: str, p: Dict[str, Any]) -> Any:
+        """The live view page (``viewer/index.html``), without the WebRTC."""
+        if not (self.app and self.app["appId"] == VIEWER_APP and destination == self.app["transportId"]):
+            return None
+        if p["type"] == "STATE":
+            return dict(self.view, type="STATE")
+        self.commands.append((VIEWER, {k: v for k, v in p.items() if k != "requestId"}))
+        if self.refuse_next:
+            refusal, self.refuse_next = self.refuse_next, None
+            return {"type": "ERROR", "reason": refusal, "message": "test refusal"}
+        if p["type"] == "OFFER":
+            self.view = {"state": "CONNECTING", "viewId": p["viewId"]}
+            return {"type": "OFFER", "sdp": "v=0 offer"}
+        if self.view.get("viewId") != p["viewId"]:
+            return {"type": "ERROR", "reason": "NO_VIEW", "message": "no view with this ID waits for an answer"}
+        self.view["state"] = "PLAYING"
+        return {"type": "OK"}
 
 
 def mdns_reply(query_id: int, devices: List[Tuple[str, str, int, str, str]]) -> bytes:

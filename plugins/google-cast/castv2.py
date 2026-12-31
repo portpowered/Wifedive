@@ -37,6 +37,8 @@ SENDER = "sender-portos"
 PLATFORM = "receiver-0"
 # The Default Media Receiver: plays a media URL without an app of its own.
 DEFAULT_MEDIA_RECEIVER = "CC1AD845"
+# What the plugin and its live view page (viewer/index.html) talk on.
+VIEWER = "urn:x-cast:com.portos.viewer"
 MAX_FRAME = 64 * 1024
 # Payload types a device answers a request with when it refuses it.
 REFUSALS = ("INVALID_REQUEST", "LAUNCH_ERROR", "LOAD_FAILED", "LOAD_CANCELLED", "INVALID_PLAYER_STATE", "INVALID_MEDIA_SESSION_ID")
@@ -269,14 +271,90 @@ def foreground_app(status: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def read_status(host: str, port: int, timeout: float) -> Dict[str, Any]:
+def has_namespace(app: Dict[str, Any], namespace: str) -> bool:
+    return any(isinstance(n, dict) and n.get("name") == namespace for n in app.get("namespaces") or [])
+
+
+def launch(c: Connection, app_id: str, namespace: Optional[str] = None) -> Tuple[Dict[str, Any], bool]:
+    """The app ``app_id``, started unless it already runs, and whether this
+    started it. Waits until it lists its transport and ``namespace``."""
+
+    def ready(app: Optional[Dict[str, Any]]) -> bool:
+        return app is not None and app.get("appId") == app_id and bool(app.get("transportId")) and (namespace is None or has_namespace(app, namespace))
+
+    app = foreground_app(c.receiver_status())
+    launched = app is None or app.get("appId") != app_id
+    if launched:
+        status = c.request(PLATFORM, RECEIVER, {"type": "LAUNCH", "appId": app_id}, command=True).get("status") or {}
+        app = foreground_app(status)
+    # A launch is answered when the app starts, which may be before it lists
+    # its transport; ask until it does.
+    while not ready(app):
+        if time.monotonic() >= c.deadline:
+            raise CastError("the app on the Cast device did not start in time", sent=c.sent)
+        time.sleep(0.2)
+        app = foreground_app(c.receiver_status())
+    assert app is not None
+    return app, launched
+
+
+def _ask_viewer(c: Connection, app: Dict[str, Any], payload: Dict[str, Any], command: bool = False) -> Dict[str, Any]:
+    transport = str(app["transportId"])
+    c.join(transport)
+    answer = c.request(transport, VIEWER, payload, command=command)
+    if answer.get("type") == "ERROR":
+        raise CastError(f"the live view page refused the request: {answer.get('message')}", refusal=str(answer.get("reason") or "VIEW_FAILED"))
+    return answer
+
+
+def viewer_offer(host: str, port: int, timeout: float, app_id: str, view: Dict[str, Any]) -> str:
+    """Opens the live view page and returns its SDP offer for ``view``."""
+    with Connection(host, port, timeout) as c:
+        app, _ = launch(c, app_id, VIEWER)
+        sdp = _ask_viewer(c, app, dict(view, type="OFFER"), command=True).get("sdp")
+        if not isinstance(sdp, str) or not sdp:
+            raise CastError("the live view page sent no offer", sent=True)
+        return sdp
+
+
+def viewer_answer(host: str, port: int, timeout: float, app_id: str, view_id: str, sdp: str) -> None:
+    """Gives the live view page the answer to the offer it made."""
+    with Connection(host, port, timeout) as c:
+        app = foreground_app(c.receiver_status())
+        if app is None or app.get("appId") != app_id or not has_namespace(app, VIEWER):
+            raise CastError("the live view page is not open", refusal="NO_VIEW")
+        _ask_viewer(c, app, {"type": "ANSWER", "viewId": view_id, "sdp": sdp}, command=True)
+
+
+def viewer_stop(host: str, port: int, timeout: float, app_id: str, view_id: str) -> bool:
+    """Closes the live view page if it shows ``view_id``; False, sending no
+    command, when it does not."""
+    with Connection(host, port, timeout) as c:
+        app = foreground_app(c.receiver_status())
+        if app is None or app.get("appId") != app_id or not has_namespace(app, VIEWER):
+            return False
+        if _ask_viewer(c, app, {"type": "STATE"}).get("viewId") != view_id:
+            return False
+        c.request(PLATFORM, RECEIVER, {"type": "STOP", "sessionId": app["sessionId"]}, command=True)
+        return True
+
+
+def read_status(host: str, port: int, timeout: float, viewer_app: Optional[str] = None) -> Dict[str, Any]:
     """The device's volume, foreground app and media session:
-    ``{"volume": {...}, "app": {...} | None, "media": {...} | None}``."""
+    ``{"volume": {...}, "app": {...} | None, "media": {...} | None}``; and,
+    while the app is ``viewer_app``, what it shows as ``"viewer"``."""
     with Connection(host, port, timeout) as c:
         status = c.receiver_status()
         app = foreground_app(status)
         media = c.media_status(app) if app else None
-        return {"volume": status.get("volume") or {}, "app": app, "media": media}
+        result = {"volume": status.get("volume") or {}, "app": app, "media": media}
+        if app and viewer_app and app.get("appId") == viewer_app and has_namespace(app, VIEWER):
+            try:
+                result["viewer"] = _ask_viewer(c, app, {"type": "STATE"})
+            except CastError as e:
+                if e.refusal is None:
+                    raise
+        return result
 
 
 def set_volume(host: str, port: int, timeout: float, level: Optional[float] = None, muted: Optional[bool] = None) -> None:
@@ -332,19 +410,7 @@ def load(host: str, port: int, timeout: float, media: Dict[str, Any], current_ti
     :func:`watch`; the caller then closes it."""
     c = Connection(host, port, timeout)
     try:
-        launched = False
-        app = foreground_app(c.receiver_status())
-        if app is None or app.get("appId") != DEFAULT_MEDIA_RECEIVER:
-            status = c.request(PLATFORM, RECEIVER, {"type": "LAUNCH", "appId": DEFAULT_MEDIA_RECEIVER}, command=True).get("status") or {}
-            launched = True
-            app = foreground_app(status)
-            # A launch is answered when the receiver starts, which may be
-            # before it lists its transport; ask until it does.
-            while app is None or app.get("appId") != DEFAULT_MEDIA_RECEIVER or not app.get("transportId"):
-                if time.monotonic() >= c.deadline:
-                    raise CastError("the media receiver did not start in time", sent=True)
-                time.sleep(0.2)
-                app = foreground_app(c.receiver_status())
+        app, launched = launch(c, DEFAULT_MEDIA_RECEIVER)
         transport = str(app["transportId"])
         c.join(transport)
         answer = c.request(transport, MEDIA, {"type": "LOAD", "media": media, "autoplay": True, "currentTime": current_time}, command=True)
