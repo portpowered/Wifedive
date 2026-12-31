@@ -16,6 +16,9 @@ pub const MAX_TEXT_BYTES: usize = 65_536;
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Audio(Vec<u8>),
+    /// Discard uncommitted microphone audio. After a change of control,
+    /// wait for `InputCleared` before accepting a new spoken request.
+    ClearAudio,
     Text {
         text: String,
         /// When the host received the request, before any queuing. None for
@@ -67,6 +70,8 @@ pub enum Event {
         item: Option<String>,
     },
     SpeechStopped,
+    /// Acknowledgement of one pending `ClearAudio` on this connection.
+    InputCleared,
     TranscriptDelta(String),
     Transcript {
         /// Identity shared with the corresponding audio, when supplied.

@@ -208,12 +208,16 @@ impl Drop for Call {
     }
 }
 
+struct Clip {
+    item: Option<String>,
+    samples: usize,
+}
+
 /// Queue short frames, as the provider can produce speech much faster than the device plays it.
 #[derive(Default)]
 struct Playback {
     permit: Option<u64>,
-    item: Option<String>,
-    samples: usize,
+    clips: VecDeque<Clip>,
     queued: VecDeque<i16>,
     previous: Option<i16>,
     through: Option<Instant>,
@@ -229,12 +233,16 @@ impl Playback {
         if self.queued.len() + 3 * pairs.len() > 30 * 48_000 {
             return Err(Error::Backpressure);
         }
-        if self.item != item {
-            self.item = item;
-            self.samples = 0;
+        if let Some(clip) = self.clips.back_mut().filter(|clip| clip.item == item) {
+            clip.samples += 3 * pairs.len();
+        } else {
+            self.retire(Instant::now());
+            if self.clips.len() >= 128 {
+                return Err(Error::Backpressure);
+            }
+            self.clips.push_back(Clip { item, samples: 3 * pairs.len() });
             self.previous = None;
         }
-        self.samples += 3 * pairs.len();
         for &pair in pairs {
             let sample = i16::from_le_bytes(pair);
             let previous = self.previous.replace(sample).unwrap_or(sample);
@@ -243,16 +251,42 @@ impl Playback {
         Ok(())
     }
 
-    /// The server may have finished already. Subtract both our queue and the speaker's lead.
-    fn clear(&mut self, now: Instant) -> Option<Input> {
-        let old = std::mem::take(self);
-        let left = old.through.map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
-        if old.queued.is_empty() && left.is_zero() {
-            return None;
+    fn unheard(&self, now: Instant) -> usize {
+        let left = self.through.map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
+        let speaker_samples = usize::try_from(left.as_millis()).unwrap_or(usize::MAX).saturating_mul(48);
+        self.queued.len().saturating_add(speaker_samples)
+    }
+
+    /// Only the trailing items can still be in the speaker or our queue.
+    fn retire(&mut self, now: Instant) {
+        let mut left = self.unheard(now);
+        let mut keep = 0;
+        for clip in self.clips.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            keep += 1;
+            left = left.saturating_sub(clip.samples);
         }
-        let sent = old.samples.saturating_sub(old.queued.len()) / 48;
-        let played_ms = u64::try_from((sent as u128).saturating_sub(left.as_millis())).unwrap_or_default();
-        Some(Input::Truncate { item: old.item?, played_ms })
+        self.clips.drain(..self.clips.len() - keep);
+    }
+
+    /// Several completed responses can still be playing locally. Truncate
+    /// each unheard tail, including earlier items partly in the speaker.
+    fn clear(&mut self, now: Instant) -> Vec<Input> {
+        let mut left = self.unheard(now);
+        let mut cuts = Vec::new();
+        for clip in std::mem::take(self).clips.into_iter().rev() {
+            if left == 0 {
+                break;
+            }
+            if let Some(item) = clip.item {
+                let played_ms = (clip.samples.saturating_sub(left) / 48) as u64;
+                cuts.push(Input::Truncate { item, played_ms });
+            }
+            left = left.saturating_sub(clip.samples);
+        }
+        cuts
     }
 
     fn interrupt(
@@ -269,7 +303,7 @@ impl Playback {
             send(cancelled)?;
             state.send_modify(|s| s.call.thinking = false);
         }
-        if let Some(cut) = self.clear(Instant::now()) {
+        for cut in self.clear(Instant::now()) {
             send(cut)?;
         }
         Ok(())
@@ -279,13 +313,31 @@ impl Playback {
     fn paused(&mut self, now: Instant, setup: &CallSetup, send: impl Fn(Input) -> Result<(), Error>) -> Result<bool, Error> {
         let Some(device) = &setup.voice_device else { return Ok(false) };
         let permit = device.permit();
-        if (permit.is_none() || self.permit.is_some() && self.permit != permit)
-            && let Some(cut) = self.clear(now)
-        {
-            send(cut)?;
+        if permit.is_none() || self.permit.is_some() && self.permit != permit {
+            for cut in self.clear(now) {
+                send(cut)?;
+            }
         }
         self.permit = permit;
         Ok(permit.is_none())
+    }
+
+    fn tick(
+        &mut self,
+        now: Instant,
+        setup: &mut CallSetup,
+        background: &mut Option<Background>,
+        send: impl Fn(Input) -> Result<(), Error>,
+    ) -> Result<(bool, bool), Error> {
+        let paused = self.paused(now, setup, send)?;
+        let playing = !self.queued.is_empty();
+        if self.play(now, setup).is_none() {
+            if let Some(agent) = background {
+                let _ = agent.stop();
+            }
+            return Err(Error::Refused);
+        }
+        Ok((paused, playing))
     }
 
     /// None means the speaker rejected a frame. Silence is not evidence
@@ -420,7 +472,7 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                 Event::ToolCall { id, .. } => enqueue(&session.input, Input::ToolResult {
                     id, output: json!({"error":"Wait for the automated assistant greeting to finish."}), respond: false,
                 })?,
-                Event::Clear => return Ok(false),
+                Event::Clear | Event::InputCleared => return Ok(false),
                 Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::SpeechStarted { .. } | Event::SpeechStopped => {}
             },
             _ = clock.tick() => {
@@ -460,6 +512,19 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
     }
 }
 
+async fn begin(session: &mut Session, setup: &mut CallSetup, opened: &Opened, timing: &Timing) -> Result<Option<Ended>, Error> {
+    if !ready(session, &setup.stop, timing.connect).await? {
+        let _ = opened.send(Err(ModelError::Ended));
+        return Ok(Some(hung_up()));
+    }
+    if !disclose(session, setup, timing).await? {
+        let why = "The automated assistant greeting could not be confirmed on the device speaker";
+        let _ = opened.send(Err(if setup.stop.is_stopped() { ModelError::Ended } else { ModelError::Refused(why.into()) }));
+        return Ok(Some(Ended { why: EndKind::Refused, reason: why.into() }));
+    }
+    Ok(None)
+}
+
 fn open_after_disclosure(setup: &mut CallSetup, background: Option<&mut Background>, opened: &Opened, session: &Session) -> Microphone {
     if let Some(agent) = background {
         agent.disclosed();
@@ -480,14 +545,8 @@ async fn talk(
 ) -> Result<Ended, Error> {
     let timing = Timing::default();
     let mut session = Session::start(provider);
-    if !ready(&mut session, &setup.stop, timing.connect).await? {
-        let _ = opened.send(Err(ModelError::Ended));
-        return Ok(hung_up());
-    }
-    if !disclose(&mut session, &mut setup, &timing).await? {
-        let why = "The automated assistant greeting could not be confirmed on the device speaker";
-        let _ = opened.send(Err(if setup.stop.is_stopped() { ModelError::Ended } else { ModelError::Refused(why.into()) }));
-        return Ok(Ended { why: EndKind::Refused, reason: why.into() });
+    if let Some(end) = begin(&mut session, &mut setup, opened, &timing).await? {
+        return Ok(end);
     }
     let mut clock = tokio::time::interval(TICK);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -503,8 +562,16 @@ async fn talk(
                 Event::Ready => return Err(Error::Protocol),
                 // A visit must not reconnect after the connection is lost.
                 Event::Reconnecting(_) => return Err(Error::Disconnected),
-                Event::Audio { item, pcm } => playback.push(item, &pcm)?,
+                Event::Audio { item, pcm } => {
+                    if background.as_ref().is_none_or(Background::recording) {
+                        playback.push(item, &pcm)?;
+                    }
+                }
                 Event::Clear => playback.interrupt(&setup, &mut background, state, send)?,
+                Event::InputCleared => {
+                    speaking = false;
+                    background.as_mut().ok_or(Error::Protocol)?.cleared();
+                }
                 Event::SpeechStopped => {
                     speaking = false;
                     state.send_modify(|s| s.call.speech += 1);
@@ -551,14 +618,7 @@ async fn talk(
                     return Ok(hung_up());
                 }
                 let now = Instant::now();
-                let paused = playback.paused(now, &setup, send)?;
-                let playing = !playback.queued.is_empty();
-                if playback.play(now, &mut setup).is_none() {
-                    if let Some(agent) = &mut background {
-                        let _ = agent.stop();
-                    }
-                    return Err(Error::Refused);
-                }
+                let (paused, playing) = playback.tick(now, &mut setup, &mut background, send)?;
                 if playing || speaking {
                     state.send_modify(|s| s.call.speech += 1);
                 }
@@ -572,7 +632,9 @@ async fn talk(
                 // With motion enabled the visitor must be able to interrupt
                 // even during the agent's own speech. Use the RTC echo canceller.
                 let duplex = setup.voice_device.as_ref().is_some_and(|d| d.duplex());
-                listen(&mut microphone, now, paused || !duplex && quiet.is_some_and(|since| since < timing.echo), send)?;
+                let muted = paused || !duplex && quiet.is_some_and(|since| since < timing.echo);
+                let ready = background.as_mut().map_or(Ok(true), |agent| agent.microphone_open(now, send))?;
+                listen(&mut microphone, now, muted || !ready, send)?;
                 if let Some(device) = &setup.voice_device {
                     device.listening(if input.is_closed() { None } else { microphone.heard });
                 }
@@ -607,6 +669,24 @@ mod tests {
             }
             Some(true)
         }
+    }
+
+    #[test]
+    fn interrupt_truncates_all_pending_items_at_the_actual_playout_position() -> Result<(), Error> {
+        let mut playback = Playback::default();
+        let now = Instant::now();
+        for id in ["played", "partial", "unheard"] {
+            playback.push(Some(id.into()), &vec![0; 3200])?;
+        }
+        // 150 ms have left our queue. The last 30 ms are still in the speaker.
+        playback.queued.drain(..150 * 48);
+        playback.through = Some(now + Duration::from_millis(30));
+        assert_eq!(
+            playback.clear(now),
+            [Input::Truncate { item: "unheard".into(), played_ms: 0 }, Input::Truncate { item: "partial".into(), played_ms: 20 },]
+        );
+        assert_eq!(playback.clear(now), Vec::<Input>::new());
+        Ok(())
     }
 
     #[test]

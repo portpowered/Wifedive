@@ -253,6 +253,8 @@ struct Origin(Option<Instant>);
 #[derive(Default)]
 struct State {
     active: bool,
+    clearing: bool,
+    cleared: bool,
     create: Option<Origin>,
     requested: Option<Origin>,
     speaking: Option<Instant>,
@@ -275,6 +277,16 @@ impl State {
         match input {
             Input::Audio(pcm) if !pcm.is_empty() && pcm.len() <= 96_000 && pcm.len().is_multiple_of(2) => {
                 Ok(json!({"type":"input_audio_buffer.append","audio":STANDARD.encode(pcm)}))
+            }
+            Input::ClearAudio if !self.clearing => {
+                self.clearing = true;
+                self.calls.clear();
+                self.audio_item = None;
+                self.create = None;
+                self.requested = None;
+                self.started = None;
+                self.phase = if self.active { Phase::Interrupted } else { Phase::Finished };
+                Ok(json!({"type":"input_audio_buffer.clear"}))
             }
             Input::Text { text, requested } if !text.trim().is_empty() && text.len() <= super::MAX_TEXT_BYTES => {
                 self.request(Origin(requested));
@@ -413,13 +425,24 @@ impl State {
                     emit(events, Event::Clear).await?;
                 }
                 self.calls.clear();
-                self.phase = Phase::Playing;
                 let spoken = self.spoken.take();
+                // A response can begin after handback even though its request
+                // preceded the flush. Only resume playback for a new turn.
+                let stale = self.clearing || (self.cleared && self.requested.is_none() && spoken.is_none());
+                self.phase = if stale { Phase::Interrupted } else { Phase::Playing };
                 self.competing_speech = self.requested.and(spoken);
                 self.started = self.requested.take().map_or(spoken, |origin| origin.0);
                 self.response = response.map(str::to_owned);
                 self.active = true;
                 return Ok(());
+            }
+            "input_audio_buffer.cleared" if self.clearing => {
+                self.clearing = false;
+                self.cleared = true;
+                self.speaking = None;
+                self.spoken = None;
+                self.competing_speech = None;
+                Event::InputCleared
             }
             "input_audio_buffer.speech_started" => {
                 // Server VAD already cancels the response. Its late audio and

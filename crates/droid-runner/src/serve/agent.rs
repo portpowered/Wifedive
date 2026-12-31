@@ -122,6 +122,10 @@ impl VoiceDevice for Device {
         }
     }
 
+    fn accepting_tasks(&self, since: Option<Instant>) {
+        self.slot.accepting_voice_tasks(since);
+    }
+
     fn clear_audio(&self) {
         self.slot.barge_in();
     }

@@ -619,6 +619,9 @@ impl<'a> Run<'a> {
         if let Some(live) = &self.live
             && live.slot.hold(hold, on)
         {
+            if self.model.voice_agent() || self.model.audio_only() {
+                self.hearing.mute(!self.called || live.slot.held().is_some());
+            }
             self.records.trace().row("hold", json!({ "why": hold.why(), "on": on }));
             if !on {
                 return;
@@ -772,7 +775,9 @@ impl<'a> Run<'a> {
         let tasks: Vec<_> = self.tasks.open().filter(|t| t.status == TaskStatus::InProgress).map(tasks::Task::line).collect();
         let text = if tasks.is_empty() {
             HANDED_BACK_IDLE.to_owned()
-        } else if self.model.audio_only() || self.model.voice_agent() {
+        } else if self.model.voice_agent() {
+            "Control has returned. Wait for a new request. Do not repeat an interrupted task.".into()
+        } else if self.model.audio_only() {
             // One continuous call already has these tasks. Combined they may exceed a single message.
             "The person has handed the device back. Resume the tasks still in progress. Ignore other requests made while they had it."
                 .into()
@@ -981,7 +986,9 @@ impl<'a> Run<'a> {
             None => {}
             Some(CallNews::Open) => {
                 self.called = true;
-                self.hearing.mute(false);
+                if self.model.voice_agent() || self.model.audio_only() {
+                    self.hearing.mute(self.live.as_ref().is_none_or(|live| live.slot.held().is_some()));
+                }
                 self.records.trace().row("model", json!({ "what": "open" }));
                 let told = std::mem::take(&mut self.told);
                 for number in told {
@@ -1338,6 +1345,9 @@ impl<'a> Run<'a> {
             && self.ending.is_none()
             && self.visit_note.is_none()
             && self.call.open()
+            // Delayed server speech from before a hold can still interrupt
+            // work until the provider confirms the old input has been cleared.
+            && (!self.model.voice_agent() || self.live.as_ref().is_some_and(|live| live.slot.voice_ready()))
             && let Some(task) = self.tasks.next()
         {
             // Check the complete instruction (including the task number) before queuing it.

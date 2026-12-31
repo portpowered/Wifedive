@@ -169,7 +169,7 @@ both accounts. GPT Realtime and Skydive keep their own agents. A call
 keeps its selected provider even if its network connection drops.
 
 When Grok Voice hands a request to the selected agent, that agent can receive
-recent words from this call, including corrections and typed requests. That
+recent user speech from this call, including corrections, and typed requests. That
 includes ChatGPT if you chose it for background work. Each handoff includes at most 16 recent lines and 8,000 bytes of quoted
 context. It uses the latest matching transcript received before the handoff.
 If no matching words have arrived, the agent receives the task description.

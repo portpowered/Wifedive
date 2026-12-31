@@ -176,12 +176,14 @@ impl State {
 struct Permission {
     generation: u64,
     since: Instant,
+    voice_ready: bool,
 }
 
 impl Permission {
     fn revoke(&mut self) {
         self.generation += 1;
         self.since = Instant::now();
+        self.voice_ready = false;
     }
 }
 
@@ -213,7 +215,7 @@ impl DeviceSlot {
         let open = Open::new(device);
         let robot = Arc::clone(&open.robot);
         Arc::new(DeviceSlot {
-            permission: Mutex::new(Permission { generation: 0, since: Instant::now() }),
+            permission: Mutex::new(Permission { generation: 0, since: Instant::now(), voice_ready: false }),
             bounds: robot.bounds(),
             step_bounds: robot.step_bounds(),
             batch: robot.batch_limits(),
@@ -334,6 +336,15 @@ impl DeviceSlot {
     pub(super) fn response_permit(&self, started: Instant) -> Option<u64> {
         let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
         (started > permit.since && self.held().is_none()).then_some(permit.generation)
+    }
+
+    pub(super) fn accepting_voice_tasks(&self, since: Option<Instant>) {
+        let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        permit.voice_ready = since.is_some_and(|at| at > permit.since) && self.held().is_none();
+    }
+
+    pub(super) fn voice_ready(&self) -> bool {
+        self.permission.lock().unwrap_or_else(PoisonError::into_inner).voice_ready
     }
 
     pub(super) fn cancel_tasks(&self) {

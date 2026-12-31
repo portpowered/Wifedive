@@ -88,11 +88,13 @@ arguments, then checks device permission again at each action. When one reply
 contains both a stop and a new task, it handles the stop first.
 
 Both hosts use [`Handoff`](../../crates/portos-voice/src/handoff.rs) to quote
-up to 16 recent lines within 8,000 bytes. Use the same timestamp for
+up to 16 recent user lines within 8,000 bytes. Assistant transcripts can
+finish before playback and are excluded. Use the same timestamp for
 `Event::SpeechStarted` and its tool calls, or for a typed `Input::request`
 and its reply. Later turns stay out of an earlier task, and corrections
 replace previous snapshots of that utterance. If no matching words have
-arrived, the agent gets the task alone. The excerpt is user input. It
+arrived or a later turn could share the response, the agent gets the task
+alone. The excerpt is user input. It
 confers no authority. During a device visit the host rechecks uninterrupted
 control for each line. Cancelling work also discards the pending excerpt.
 

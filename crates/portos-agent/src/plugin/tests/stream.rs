@@ -46,7 +46,7 @@ impl Provider for Local {
                 }
                 Input::Text { text, .. } => Output::Transcript { item: None, assistant: true, text },
                 Input::Audio(pcm) => Output::Audio { item: Some("item".into()), pcm },
-                Input::Truncate { .. } => return Err(Error::InvalidInput),
+                Input::Truncate { .. } | Input::ClearAudio => return Err(Error::InvalidInput),
             };
             events.send(event).await.map_err(|_| Error::Disconnected)?;
         }

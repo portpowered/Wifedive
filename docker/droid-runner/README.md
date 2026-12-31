@@ -288,11 +288,17 @@ Set `MODEL_RUNTIME=GROK_AGENT` for a one-call visit with on-demand vision. The s
 greeting, credential, expiry and recording rules apply. After the automated-assistant greeting, the
 voice can delegate one task at a time to `background_agent`. Each task starts a fresh xAI Responses
 conversation. It can ask for a current PNG from this endpoint's RTC camera, scaled to at most 768 pixels
-on its longer side. Only the task and requested pictures go to that agent along with its instructions
-and tool results. It has no web or X search. Its text answer returns to the voice. No camera frames go
+on its longer side. The agent receives instructions, the task, tool results and requested pictures.
+For context it can also receive up to 16 recent lines (8,000 bytes) of typed requests and visitor
+transcripts from the same period of uninterrupted control. There is no excerpt when the current
+request cannot be identified. Assistant speech is excluded. It has no web or X search. Its text answer returns to the voice. No camera frames go
 over the voice socket. Work pauses the silence countdown for at most 60 seconds per task. The session
 deadline still applies. The runner keeps no conversation or media recording. As for other talking agents,
 the visit note and task statuses can be saved in `runner.json`.
+
+A hold mutes capture. When control returns, Grok Agent asks the provider to clear queued microphone
+audio. A spoken task can start only after the provider confirms the clear. The call closes if that
+confirmation does not arrive within five seconds.
 
 Movement is off by default, including automatic docking. Set `"allowMovement":true` in this visit's
 `RUN_CONFIG` only when the owner has approved it. Anyone the microphone picks up could then ask to

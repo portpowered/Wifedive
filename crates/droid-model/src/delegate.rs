@@ -18,6 +18,9 @@ pub trait VoiceDevice: Send + Sync {
     fn response_permit(&self, _started: Instant) -> Option<u64> {
         None
     }
+    /// Let the host release queued owner tasks only when the provider
+    /// has accepted audio from the current period of uninterrupted control.
+    fn accepting_tasks(&self, _since: Option<Instant>) {}
     /// Discard buffered playback when the user speaks over it.
     fn clear_audio(&self);
     /// None means the device could not play the greeting.
@@ -95,6 +98,10 @@ pub(super) struct Background {
     latest_speech: Option<Instant>,
     pub(super) handoff: Arc<Mutex<portos_voice::Handoff>>,
     transcript_since: Option<Instant>,
+    // A server can detect speech from before a hold after handback. Only
+    // reopen speech after the provider has drained the old audio.
+    recording_since: Option<Instant>,
+    clearing_since: Option<Instant>,
 }
 
 pub(super) fn functions() -> [Value; 2] {
@@ -114,11 +121,52 @@ fn result(id: String, output: Value, respond: bool) -> Input {
 
 impl Background {
     pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
-        Self { device, delegate, job: None, accept_after: None, latest_speech: None, handoff: Arc::default(), transcript_since: None }
+        Self {
+            device,
+            delegate,
+            job: None,
+            accept_after: None,
+            latest_speech: None,
+            handoff: Arc::default(),
+            transcript_since: None,
+            recording_since: None,
+            clearing_since: None,
+        }
     }
 
     pub(super) fn disclosed(&mut self) {
         self.accept_after = Some(Instant::now());
+        self.recording_since = self.accept_after;
+        self.device.accepting_tasks(self.recording_since);
+    }
+
+    pub(super) fn recording(&self) -> bool {
+        self.recording_since.and_then(|at| self.device.response_permit(at)).is_some()
+    }
+
+    /// A pause and handback can both happen between ticks. Check continuous
+    /// control independently of both the playback queue and local muting.
+    pub(super) fn microphone_open(&mut self, now: Instant, send: impl Fn(Input) -> Result<(), Error>) -> Result<bool, Error> {
+        if self.recording() {
+            return Ok(true);
+        }
+        if let Some(sent) = self.clearing_since {
+            if now.saturating_duration_since(sent) > Duration::from_secs(5) {
+                return Err(Error::Timeout);
+            }
+        } else if self.device.permit().is_some() {
+            self.transcript_since = None;
+            self.handoff.lock().unwrap_or_else(PoisonError::into_inner).restrict(|at| self.device.response_permit(at).is_some());
+            send(Input::ClearAudio)?;
+            self.clearing_since = Some(now);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn cleared(&mut self) {
+        // A second loss of control while waiting invalidates this flush too.
+        self.recording_since = self.clearing_since.take();
+        self.device.accepting_tasks(self.recording_since);
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -138,12 +186,17 @@ impl Background {
     pub(super) fn spoken(&mut self, at: Instant, item: Option<&str>) -> Option<Input> {
         self.latest_speech = Some(at);
         let interrupted = self.interrupt();
+        if !self.recording() {
+            self.accept_after = Some(self.accept_after.map_or(at, |old| old.max(at)));
+            self.transcript_since = None;
+            return interrupted;
+        }
         // Clear on an external hold, even across an immediate handback.
         // A playback Clear also revokes action permits, but leaves the
         // uninterrupted-control cutoff intact. Check the previous turn against it.
         let mut words = self.handoff.lock().unwrap_or_else(PoisonError::into_inner);
         if self.transcript_since.is_some() && self.context_permit().is_none() {
-            words.clear();
+            words.restrict(|origin| self.device.response_permit(origin).is_some());
         }
         self.transcript_since = Some(at);
         if self.context_permit().is_some() {
@@ -166,6 +219,7 @@ impl Background {
 
     pub(super) fn interrupt(&mut self) -> Option<Input> {
         if self.busy() {
+            self.handoff.lock().unwrap_or_else(PoisonError::into_inner).clear();
             self.device.stop();
             self.cancel()
         } else {
@@ -177,6 +231,8 @@ impl Background {
         self.accept_after = Some(Instant::now());
         self.handoff.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.transcript_since = None;
+        self.recording_since = None;
+        self.device.accepting_tasks(None);
         self.device.stop();
         self.cancel()
     }

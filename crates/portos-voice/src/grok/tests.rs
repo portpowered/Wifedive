@@ -166,6 +166,31 @@ async fn stale_output_cannot_play_audio_or_release_a_different_responses_tool() 
 }
 
 #[tokio::test]
+async fn clearing_the_microphone_drops_uncommitted_speech_and_waits_for_acknowledgment() {
+    timeout(WITHIN, async {
+        let (mut session, mut peer) = connected().await;
+        session.input.send(Input::ClearAudio).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap(), json!({"type":"input_audio_buffer.clear"}));
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started","item_id":"old"})).await.unwrap();
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_stopped"})).await.unwrap();
+        send(&mut peer, json!({"type":"input_audio_buffer.cleared"})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { .. }));
+        assert_eq!(session.next().await.unwrap(), Event::Clear);
+        assert_eq!(session.next().await.unwrap(), Event::SpeechStopped);
+        assert_eq!(session.next().await.unwrap(), Event::InputCleared);
+        send(&mut peer, json!({"type":"response.created","response":{"id":"a"}})).await.unwrap();
+        send(&mut peer, json!({"type":"response.output_audio.delta","response_id":"a","delta":"AQI="})).await.unwrap();
+        let task = json!({"type":"function_call","call_id":"old","name":"background_agent","arguments":"{}"});
+        send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[task]}})).await.unwrap();
+        // Neither a stale action nor a late sound can cross the input clear.
+        send(&mut peer, json!({"type":"input_audio_buffer.speech_started","item_id":"new"})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::SpeechStarted { item: Some(item), .. } if item == "new"));
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn text_racing_a_vad_response_defers_only_the_response_request() {
     timeout(WITHIN, async {
         let (mut session, mut peer) = connected().await;
@@ -202,6 +227,37 @@ async fn text_racing_a_vad_response_defers_only_the_response_request() {
 #[test]
 fn standalone_tls_uses_system_roots_and_an_explicit_provider() {
     assert!(matches!(connector(), Ok(Connector::Rustls(_))));
+}
+
+#[tokio::test]
+async fn queued_requests_share_the_earliest_cutoff_but_never_quote_the_wrong_turn() {
+    timeout(WITHIN, async {
+        let (mut session, mut peer) = connected().await;
+        let mut words = crate::Handoff::default();
+        let a = Instant::now();
+        let b = a + Duration::from_millis(1);
+        let tool = |id: &str| json!({"type":"function_call","call_id":id,"name":"background_agent","arguments":"{}"});
+        words.typed(a, "First task");
+        session.input.send(Input::Text { text: "First task".into(), requested: Some(a) }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        send(&mut peer, json!({"type":"response.created","response":{"id":"one"}})).await.unwrap();
+        send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[tool("job")]}})).await.unwrap();
+        assert!(matches!(session.next().await.unwrap(), Event::ToolCall { started: Some(at), .. } if at == a));
+        words.typed(b, "Second task");
+        session.input.send(Input::Text { text: "Second task".into(), requested: Some(b) }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        session.input.send(Input::ToolResult { id: "job".into(), output: json!({}), respond: true }).await.unwrap();
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "conversation.item.create");
+        assert_eq!(receive(&mut peer).await.unwrap()["type"], "response.create");
+        send(&mut peer, json!({"type":"response.created","response":{"id":"two"}})).await.unwrap();
+        send(&mut peer, json!({"type":"response.done","response":{"status":"completed","output":[tool("another")]}})).await.unwrap();
+        let Event::ToolCall { started: Some(at), .. } = session.next().await.unwrap() else { unreachable!("combined") };
+        assert_eq!(at, a);
+        assert_eq!(words.prompt("Do this", at, |_| true), "Do this");
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

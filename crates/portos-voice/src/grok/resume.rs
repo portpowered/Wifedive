@@ -151,6 +151,7 @@ impl Call {
                 }
             }
             if !self.state.active
+                && !self.state.clearing
                 && self.state.pending.is_empty()
                 && let Some(origin) = self.state.create.take()
             {

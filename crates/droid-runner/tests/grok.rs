@@ -154,6 +154,17 @@ impl Visit {
         }
     }
 
+    fn wait_for_clear(&self) {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            match self.messages.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap() {
+                Input::ClearAudio => return,
+                Input::Text { requested: None, .. } | Input::Truncate { .. } => {}
+                _ => unreachable!("unexpected message while waiting to clear audio"),
+            }
+        }
+    }
+
     fn result(&self, wanted: &str) -> (Value, bool) {
         let deadline = Instant::now() + DEADLINE;
         loop {
@@ -224,6 +235,7 @@ fn observation_is_available_by_default_and_a_visitor_cannot_enable_motion_or_oth
         |task, mut tools| async move {
             assert!(task.ends_with(&format!("\nCurrent task\n{TASK}")));
             assert!(task.contains("Visitor phrase with a correction") && task.contains("use the label"));
+            assert!(!task.contains("provisional") && !task.contains("Unplayed audio"));
             assert!(!task.contains("first draft") && !task.contains(GREETING));
             assert_eq!(tools.definitions().len(), 1);
             assert_eq!(tools.definitions()[0]["name"], "view_camera");
@@ -253,8 +265,10 @@ fn observation_is_available_by_default_and_a_visitor_cannot_enable_motion_or_oth
         visit.send(Event::Transcript { item: Some(item.into()), assistant: false, text: text.into() });
         at
     };
-    say("one", "Visitor phrase: use the label");
+    say("one", "Visitor phrase: provisional");
     let at = say("two", "Visitor phrase first draft");
+    visit.send(Event::Transcript { item: Some("one".into()), assistant: false, text: "Visitor phrase: use the label".into() });
+    visit.send(Event::Transcript { item: Some("spoken".into()), assistant: true, text: "Unplayed audio".into() });
     visit.send(Event::Transcript { item: Some("two".into()), assistant: false, text: "Visitor phrase with a correction".into() });
     visit.send(Event::ToolCall { id: "view".into(), name: "background_agent".into(), arguments: json!({"task":TASK}), started: Some(at) });
     assert_eq!(visit.result("view"), (json!({"result":"Secret answer"}), true));
@@ -414,7 +428,15 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     visit.rig.port_os.want(DesiredState::Running);
     visit.rig.pass(3 * SECOND);
     visit.rig.ready();
+    // An utterance from before takeover is detected by the remote VAD
+    // after handback, but before the provider drained its input buffer.
+    visit.wait_for_clear();
+    let delayed = Instant::now();
+    visit.send(Event::SpeechStarted { at: delayed, item: Some("stale".into()) });
+    visit.send(Event::Clear);
     visit.send(Event::SpeechStopped);
+    visit.send(Event::InputCleared);
+    visit.late(Some(delayed));
     visit.late(Some(before));
     visit.late(Some(during));
     visit.late(None);
@@ -431,6 +453,51 @@ fn a_person_taking_over_cancels_the_task_and_handing_back_requires_a_new_one() {
     });
     assert_eq!(visit.result("fresh"), (json!({"result":"New observation"}), true));
     let rig = visit.finish();
+    assert_eq!(rig.moves(), 0);
+}
+
+#[test]
+fn a_handback_waits_for_buffered_speech_before_delivering_owner_work() {
+    let visit = Visit::start(
+        Plan::default(),
+        |_| {},
+        |task, _| async move {
+            assert!(task.contains("owner label"), "{task}");
+            assert!(!task.contains(TASK) && !task.contains("old request"));
+            Ok("New observation".into())
+        },
+    );
+    visit.greet();
+    visit.rig.port_os.want(DesiredState::Paused);
+    visit.rig.pass(3 * SECOND);
+    assert_eq!(visit.rig.port_os.status(), Some(RunStatus::Paused));
+    visit.rig.port_os.ask("after", "Check the owner label");
+    visit.rig.port_os.want(DesiredState::Running);
+    visit.rig.pass(3 * SECOND);
+    visit.rig.ready();
+    visit.wait_for_clear();
+    let delayed = Instant::now();
+    visit.send(Event::SpeechStarted { at: delayed, item: Some("late".into()) });
+    visit.send(Event::Clear);
+    visit.send(Event::Transcript { item: Some("late".into()), assistant: false, text: "old request".into() });
+    visit.send(Event::SpeechStopped);
+    visit.send(Event::Audio { item: Some("past".into()), pcm: 5000i16.to_le_bytes().repeat(3200) });
+    visit.late(Some(delayed));
+    visit.send(Event::InputCleared);
+    visit.rig.pass(3 * SECOND);
+    let Input::Text { requested: Some(started), text } = visit.messages.recv_timeout(DEADLINE).unwrap() else {
+        unreachable!("expected a new owner message")
+    };
+    assert!(started > delayed && text.contains("owner label"));
+    visit.send(Event::ToolCall {
+        id: "fresh".into(),
+        name: "background_agent".into(),
+        arguments: json!({"task":"inspect"}),
+        started: Some(started),
+    });
+    assert_eq!(visit.result("fresh"), (json!({"result":"New observation"}), true));
+    let rig = visit.finish();
+    assert!(rig.device.streamed().iter().all(|v| v.unsigned_abs() < 3000));
     assert_eq!(rig.moves(), 0);
 }
 

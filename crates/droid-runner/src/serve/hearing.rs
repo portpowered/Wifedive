@@ -15,7 +15,7 @@ pub struct Hearing {
     call: Arc<Mutex<Option<AudioIn>>>,
     /// Whether devices are heard ([`super::env::RunEnv::microphone`]).
     wanted: bool,
-    /// Closed during a direct voice visit's initial disclosure.
+    /// Closed during a direct voice visit's initial disclosure and subsequent holds.
     muted: Arc<AtomicBool>,
     /// Is given what the calls are.
     copy: Option<Heard>,
@@ -32,7 +32,7 @@ impl Hearing {
         Hearing { call: Arc::default(), wanted, muted: Arc::default(), copy, device: None, spoken: Arc::default() }
     }
 
-    /// Do not even queue microphone frames captured before the greeting.
+    /// Do not queue microphone frames captured before the greeting or during a hold.
     pub(super) fn mute(&self, muted: bool) {
         self.muted.store(muted, Ordering::Release);
     }
