@@ -81,7 +81,7 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
         let settings = Settings::from_config(&params.config)?;
         let backend = self.backend_for(&settings.backend)?;
         let name = settings.name.clone();
-        let engine = Arc::new(Engine::new(backend, settings).with_host(ctx));
+        let engine = Arc::new(Engine::with_host(backend, settings, ctx));
         if let Ok(mut g) = self.engine.write() {
             *g = Some((engine, name));
         }
@@ -97,7 +97,12 @@ impl<B: ComputerBackend + Clone> Plugin for ComputerUsePlugin<B> {
                 display_name: name,
                 interfaces: vec![
                     InterfaceRef { name: ns("snapshot"), version: "1.0".into(), ..Default::default() },
-                    InterfaceRef { name: ns("computer-use"), version: "1.0".into(), ..Default::default() },
+                    InterfaceRef {
+                        name: ns("computer-use"),
+                        version: "1.0".into(),
+                        messages: engine.messages(),
+                        configuration: Some(engine.configuration()),
+                    },
                 ],
                 availability: Availability::Ready,
                 attributes: engine.attributes(),

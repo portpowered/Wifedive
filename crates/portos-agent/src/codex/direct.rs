@@ -225,7 +225,7 @@ impl Owner {
                 self.screen_session = Some(s.clone());
                 s
             };
-            let r = self.control(thread, "computer-use/observe", json!({"sessionId": session, "include": ["image"]})).await?;
+            let r = self.control(thread, "computer-use/observe", json!({"sessionId": session})).await?;
             if r.error.contains("SESSION_EXPIRED") {
                 self.screen_session = None;
                 continue;
@@ -234,13 +234,13 @@ impl Owner {
                 eprintln!("codex note: direct screen: no window");
                 return None;
             };
-            let target = find(&r.body, "target").map_or_default(Value::to_string);
+            let window = find_str(&r.body, "windowId").unwrap_or_default();
             let title = find_str(&r.body, "title").unwrap_or_default();
             eprintln!("codex note: direct screen in {} ms", started.elapsed().as_millis());
             return Some(Seen {
                 note: format!(
                     "(The window in front as this was said, titled {title:?}, with computer-use sessionId {session:?}, \
-                     observationId {observation:?}, target {target}:)"
+                     observationId {observation:?}, windowId {window:?}:)"
                 ),
                 image,
             });

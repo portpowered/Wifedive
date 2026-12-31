@@ -56,16 +56,21 @@ def smoke(client, fixture):
     rpc("open", sessionId=sid, app="PortOSmissingApp-20261231", expect_error="UNKNOWN_APPLICATION")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        if rpc("list-windows", sessionId=sid)["windows"]:
+        windows = rpc("list-windows", sessionId=sid)["windows"]
+        if windows:
             break
     else:
         raise RuntimeError("fixture window not found")
-    focus = rpc("focus-window", sessionId=sid, target={"appId": APP_ID})
-    observed = rpc("observe", sessionId=sid, target=focus["target"])
+    window = windows[0]["windowId"]
+    rpc("focus-window", sessionId=sid, windowId=window)
+    observed = rpc("observe", sessionId=sid, windowId=window)["observation"]
     assert observed["image"]["byteLength"] > 500
-    binding = dict(sessionId=sid, observationId=observed["observationId"])
-    rpc("type-text", text="verified", **binding)
-    rpc("click", position={"x": 190, "y": observed["geometry"]["pixelHeight"] - 72}, **binding)
+    # A list waits for the person at the keyboard to be still, then says how far it got.
+    done = rpc("perform-actions", sessionId=sid, observationId=observed["observationId"], actions=[
+        {"type": "TYPE_TEXT", "text": "verified"},
+        {"type": "CLICK", "position": {"x": 190, "y": observed["pixelHeight"] - 72}},
+    ])
+    assert done["outcome"] == "COMPLETED", done
     if not select.select([fixture.stdout], [], [], 5)[0]:
         raise RuntimeError("the test button did not receive the click")
     assert fixture.stdout.readline().strip() == "click verified"

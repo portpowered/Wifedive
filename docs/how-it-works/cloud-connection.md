@@ -113,7 +113,7 @@ What goes into the outbox is what this computer shares. Only routes of instances
 
 | Profile | Kinds (`ontologicalTypes`) | Interfaces |
 |---|---|---|
-| `computer` | `COMPUTER`, `LAPTOP` | `snapshot`, `rtc-session`, `connectivity` |
+| `computer` | `COMPUTER`, `LAPTOP` | `snapshot`, `computer-use`, `rtc-session`, `connectivity` |
 | `media` | `SPEAKER`, `TELEVISION`, `STREAMING_DEVICE`, `MUSIC_SYSTEM`, `SCREEN` | `speaker`, `media-player`, `connectivity` |
 | `printer` | `PRINTER` | `printer`, `connectivity` |
 
@@ -163,5 +163,5 @@ If the computer is removed from your account on the Port OS website instead, thi
 - Renaming a paired computer. Pairing sends the name once.
 - Profiles for other kinds of devices, such as lights.
 - Messages from the device over the socket. Replies use `POST /messages` only.
-- Images for Port OS Cloud by URL. The media relay is not built; a remote caller must ask for inline (`BASE64`) images. See [computer use](computer-use.md#snapshots-and-media).
+- Uploading pictures separately from the reply. A picture goes up inline, in the reply, and Port OS Cloud turns it into the URL or bytes the caller asked for. See [computer use](computer-use.md#snapshots-and-media).
 - Keeping the link in the operating system's key store.

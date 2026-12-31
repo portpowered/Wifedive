@@ -1,378 +1,378 @@
-//! Observation-bound actions and their validation.
-use super::{
-    Binding, ComputerBackend, DEFAULT_SETTLE_MS, Duration, Element, Engine, Instant, MAX_DRAG_POINTS, MAX_OBSERVATIONS_PER_SESSION,
-    MAX_SCROLL, MAX_SETTLE_MS, MAX_TEXT, MAX_WAIT_MS, Map, RpcError, SETTLE_STEP, SystemTime, Value, backend_error, encode, error_codes,
-    fail, json, stale, str_field,
-};
-use crate::backend::{BackendResult, Button, Input, NativeObservation, Point, ValidatedAction};
+//! `perform-actions`: the list of mouse and keyboard actions as callers send
+//! it, checked whole before the first one runs. [`crate::run`] performs it.
+//!
+//! One bad action refuses the list, so a caller never has to work out how
+//! much of a list it got wrong was done.
 
-impl<B: ComputerBackend> Engine<B> {
-    pub(super) async fn observe(&self, body: &Value) -> Result<Value, RpcError> {
-        self.observe_settled(body, None).await
-    }
+use portos_desktop_contract::keys;
+use portos_jsonrpc::{RpcError, error_codes};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
-    /// `observe`; with `settle`, of the window once it stops changing,
-    /// waiting at most that long ([`Engine::settled`]).
-    async fn observe_settled(&self, body: &Value, settle: Option<Duration>) -> Result<Value, RpcError> {
-        let (sid, mut s) = self.session(body).await?;
-        let (app, window) = Self::target(body, &s)?;
-        self.live_window(&app, &window).await?;
-        let include: Vec<&str> = body
-            .get("include")
-            .and_then(Value::as_array)
-            .map_or_else(|| vec!["image", "accessibility-tree"], |a| a.iter().filter_map(Value::as_str).collect());
-        let obs = match settle {
-            None => self.backend.observe(&window).await,
-            Some(within) => self.settled(&window, within).await,
-        }
-        .map_err(backend_error)?;
-        let bound = obs.window.clone().ok_or_else(|| RpcError::internal("backend returned no window for a window observation"))?;
-        s.taken += 1;
-        let observation_id = format!("o{}", s.taken);
-        let mut out = json!({
-            "sessionId": sid,
-            "observationId": observation_id,
-            "target": {"appId": app, "windowId": window},
-            "title": bound.title,
-            "timeOfSample": encode::rfc3339(SystemTime::now()),
-            "geometry": {"pixelWidth": obs.width, "pixelHeight": obs.height, "coordinateSpace": "capture-pixels"},
-            "expiresInSeconds": self.settings.observation_ttl.as_secs(),
-        });
-        if include.contains(&"accessibility-tree") {
-            out["elements"] = json!(
-                obs.elements
-                    .iter()
-                    .map(|e| json!({
-                        "elementId": e.element_id, "role": e.role, "name": e.name, "actions": e.actions,
-                        "bounds": {"x": e.bounds.x, "y": e.bounds.y, "width": e.bounds.width, "height": e.bounds.height},
-                    }))
-                    .collect::<Vec<_>>()
-            );
-        }
-        if include.contains(&"image") {
-            out["image"] = self.media(&obs.image, body.get("responseFormat").and_then(Value::as_str)).await?;
-        }
-        s.observations.insert(
-            observation_id.clone(),
-            Binding { window: bound, width: obs.width, height: obs.height, elements: obs.elements, taken: Instant::now() },
-        );
-        s.order.push_back(observation_id);
-        while s.order.len() > MAX_OBSERVATIONS_PER_SESSION {
-            if let Some(old) = s.order.pop_front() {
-                s.observations.remove(&old);
-            }
-        }
-        Ok(out)
-    }
+use crate::backend::{Button, Point};
+use crate::fail;
 
-    /// The window once it has stopped changing: captured [`SETTLE_STEP`]
-    /// after the input and again every step until two captures in a row
-    /// are the same, or `within` has passed (then the last capture).
-    async fn settled(&self, window: &str, within: Duration) -> BackendResult<NativeObservation> {
-        let deadline = Instant::now() + within;
-        tokio::time::sleep(SETTLE_STEP.min(within)).await;
-        let mut last = self.backend.observe(window).await?;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(last);
-            }
-            tokio::time::sleep(SETTLE_STEP.min(left)).await;
-            let next = self.backend.observe(window).await?;
-            if (next.width, next.height) == (last.width, last.height) && next.image == last.image {
-                return Ok(next);
-            }
-            last = next;
-        }
-    }
+/// Most actions in one list, and the longest one may take: the
+/// configuration this computer declares.
+pub const MAX_ACTIONS: usize = 50;
+pub const MAX_DURATION_MS: u64 = 15_000;
+/// The action types, as the configuration lists them.
+pub const KINDS: [&str; 11] =
+    ["MOVE", "CLICK", "BUTTON_DOWN", "BUTTON_UP", "DRAG", "SCROLL", "KEY_PRESS", "KEY_DOWN", "KEY_UP", "TYPE_TEXT", "WAIT"];
+/// Messages of the earlier development builds that `perform-actions` replaced.
+pub const RETIRED: [&str; 7] = ["click", "move-pointer", "drag", "scroll", "type-text", "press-key", "wait"];
 
-    /// A bounded pause. The session is not held while waiting, so other
-    /// operations and `end-session` go ahead; a session that ended or
-    /// expired meanwhile is reported.
-    pub(super) async fn wait(&self, body: &Value) -> Result<Value, RpcError> {
-        let ms = body.get("durationMs").and_then(Value::as_u64).filter(|ms| (1..=MAX_WAIT_MS).contains(ms));
-        let ms = ms.ok_or_else(|| RpcError::invalid_params(format!("durationMs must be 1-{MAX_WAIT_MS}")))?;
-        let (sid, s) = self.session(body).await?;
-        let waited = Duration::from_millis(ms).min(s.expires.saturating_duration_since(Instant::now()));
-        drop(s);
-        tokio::time::sleep(waited).await;
-        self.session(body).await?;
-        Ok(json!({"sessionId": sid, "waitedMs": u64::try_from(waited.as_millis()).unwrap_or(u64::MAX)}))
-    }
+const MAX_TEXT: usize = 10_000;
+/// The longest any one hold, move or pause may take.
+const MAX_STEP_MS: u64 = 10_000;
+/// The longest input may stay down after a list (`keepHeldMs`).
+const MAX_KEEP_MS: u64 = 10_000;
+const MAX_DRAG_POINTS: usize = 64;
+/// The largest scroll in one action, in notches, on either axis.
+const MAX_SCROLL: i32 = 100;
+const MAX_CLICKS: u8 = 3;
+const MAX_PRESSES: u8 = 50;
+/// The pause between presses of a key that is held on each.
+pub(crate) const PRESS_GAP_MS: u64 = 30;
+/// The least a key press and a typed character take, for the duration check.
+const KEY_MS: u64 = 20;
+/// A drag with no duration goes at this speed, within these bounds.
+const DRAG_PX_PER_MS: f64 = 1.5;
+const DRAG_MS: std::ops::RangeInclusive<f64> = 100.0..=1000.0;
 
-    /// An input message; with its `observe` option, the result also has
-    /// the window after the input, once it settles, as `observation` (an
-    /// `observe` result), or `observationError` when that capture failed:
-    /// the input was applied either way.
-    pub(super) async fn act(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
-        let body = &self.with_target(body).await?;
-        let after = observe_after(body)?;
-        let mut out = self.act_now(name, body).await?;
-        if let Some((observe, within)) = after {
-            match self.observe_settled(&observe, Some(within)).await {
-                Ok(observation) => out["observation"] = observation,
-                Err(e) => out["observationError"] = serde_json::to_value(&e).unwrap_or(Value::Null),
-            }
-        }
-        Ok(out)
-    }
+/// A mouse button, as the interface names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub(crate) enum MouseButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
 
-    /// `focus-window`: brings the target's window to the front, or, when the
-    /// target names only `appId`, the application's first window. With
-    /// `observe`, the result has the window once it has stopped changing, as
-    /// an input's does ([`observe_after`]): an agent starts work in one step.
-    pub(super) async fn focus(&self, body: &Value) -> Result<Value, RpcError> {
-        let after = observe_after(body)?;
-        let (sid, app, window) = {
-            let (sid, s) = self.session(body).await?;
-            let t = body.get("target").ok_or_else(|| RpcError::invalid_params("target is required"))?;
-            let app = str_field(t, "appId")?.to_owned();
-            if !s.permits(&app) {
-                return Err(fail(error_codes::DENIED, "TARGET_NOT_ALLOWED", format!("{app} is not allowed in this session")));
-            }
-            let window = if let Some(w) = t.get("windowId").and_then(Value::as_str) {
-                w.to_owned()
-            } else {
-                let windows = self.backend.windows(&app).await.map_err(backend_error)?;
-                windows.into_iter().next().map(|w| w.window_id).ok_or_else(|| stale(&format!("{app} has no window open")))?
-            };
-            let _writer = self.input.lock().await;
-            let live = self.live_window(&app, &window).await?;
-            self.backend.focus(&live.window_id).await.map_err(backend_error)?;
-            (sid, app, window)
-        };
-        let target = json!({"appId": app, "windowId": window});
-        let mut out = json!({"sessionId": sid, "target": target, "status": "executed"});
-        if let Some((mut observe, within)) = after {
-            observe["target"] = target;
-            match self.observe_settled(&observe, Some(within)).await {
-                Ok(observation) => out["observation"] = observation,
-                Err(e) => out["observationError"] = serde_json::to_value(&e).unwrap_or(Value::Null),
-            }
+impl From<MouseButton> for Button {
+    fn from(b: MouseButton) -> Self {
+        match b {
+            MouseButton::Left => Self::Left,
+            MouseButton::Right => Self::Right,
+            MouseButton::Middle => Self::Middle,
         }
-        Ok(out)
-    }
-
-    /// `observe`'s body with its `target`: the one it names, or else the
-    /// allowed window in front, so that "what is on my screen?" is one call.
-    /// No allowed window is [`STALE_OBSERVATION`](stale): nothing to observe.
-    pub(super) async fn in_front(&self, body: &Value) -> Result<Value, RpcError> {
-        if body.get("target").is_some() {
-            return Ok(body.clone());
-        }
-        let front = {
-            let (_, s) = self.session(body).await?;
-            let all = self.backend.all_windows().await.map_err(backend_error)?;
-            all.into_iter().find(|w| s.permits(&w.app_id)).ok_or_else(|| stale("no allowed window is open"))?
-        };
-        let mut body = body.clone();
-        body["target"] = json!({"appId": front.app_id, "windowId": front.window_id});
-        Ok(body)
-    }
-
-    /// An input's body with its `target`: the one it names, or else its
-    /// observation's window, which is the only one it may act on.
-    async fn with_target(&self, body: &Value) -> Result<Value, RpcError> {
-        if body.get("target").is_some() || body.get("observationId").is_none() {
-            return Ok(body.clone());
-        }
-        let (_, s) = self.session(body).await?;
-        let b = s.observations.get(str_field(body, "observationId")?).ok_or_else(|| stale("unknown observation"))?;
-        let mut body = body.clone();
-        body["target"] = json!({"appId": b.window.app_id, "windowId": b.window.window_id});
-        Ok(body)
-    }
-
-    async fn act_now(&self, name: &str, body: &Value) -> Result<Value, RpcError> {
-        let (sid, s) = self.session(body).await?;
-        let (app, window) = Self::target(body, &s)?;
-        let obs_id = str_field(body, "observationId")?;
-        let b = s.observations.get(obs_id).ok_or_else(|| stale("unknown observation"))?;
-        if b.taken.elapsed() > self.settings.observation_ttl {
-            return Err(stale("the observation expired"));
-        }
-        if b.window.window_id != window || b.window.app_id != app {
-            return Err(RpcError::invalid_params("the observation is for a different target"));
-        }
-        let input = parse(name, body, b)?;
-        let _writer = self.input.lock().await;
-        // Revalidate against the live window immediately before acting.
-        let live = self.live_window(&app, &window).await?;
-        if live.epoch != b.window.epoch {
-            return Err(stale("the window moved or changed since the observation"));
-        }
-        if let Err(e) = self.backend.act(ValidatedAction { window: live, input }).await {
-            let _ = self.backend.release_input().await;
-            return Err(backend_error(e));
-        }
-        Ok(json!({"sessionId": sid, "observationId": obs_id, "status": "executed"}))
     }
 }
 
-/// An input message's `observe` option, checked before any input: `true`,
-/// or `{include?, responseFormat?, settleMs?}`. The `observe` message it
-/// asks for after the input, and how long to let the window settle.
-fn observe_after(body: &Value) -> Result<Option<(Value, Duration)>, RpcError> {
-    let options = match body.get("observe") {
-        None | Some(Value::Null | Value::Bool(false)) => return Ok(None),
-        Some(Value::Bool(true)) => Map::new(),
-        Some(Value::Object(o)) => o.clone(),
-        Some(_) => return Err(invalid_observe("observe must be true or {include?, responseFormat?, settleMs?}")),
-    };
-    if let Some(key) = options.keys().find(|k| !["include", "responseFormat", "settleMs"].contains(&k.as_str())) {
-        return Err(invalid_observe(format!("unknown observe option {key:?}")));
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub(crate) enum Modifier {
+    Control,
+    Shift,
+    Alt,
+    Meta,
+}
+
+impl Modifier {
+    pub(crate) fn key(self) -> Key {
+        let (value, name) = match self {
+            Self::Control => ("Control", "control"),
+            Self::Shift => ("Shift", "shift"),
+            Self::Alt => ("Alt", "alt"),
+            Self::Meta => ("Meta", "meta"),
+        };
+        Key { value: value.into(), name: name.into(), shift: false }
     }
-    if let Some(include) = options.get("include")
-        && !include.as_array().is_some_and(|items| items.iter().all(|v| matches!(v.as_str(), Some("image" | "accessibility-tree"))))
-    {
-        return Err(invalid_observe("observe.include must list image or accessibility-tree"));
+}
+
+/// A key: the W3C value the caller wrote, and the name backends know it by.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub(crate) struct Key {
+    pub value: String,
+    pub name: String,
+    /// The character needs Shift (`A`, `!`).
+    pub shift: bool,
+}
+
+impl TryFrom<String> for Key {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        match keys::web_key(&value) {
+            Some((name, shift)) => Ok(Self { value, name, shift }),
+            None => Err(format!(
+                "{value:?} is not a key this computer can press; use a W3C key value such as \"a\", \"Enter\" or \"ArrowLeft\", or TYPE_TEXT for text"
+            )),
+        }
     }
-    let settle = match options.get("settleMs") {
-        None => DEFAULT_SETTLE_MS,
+}
+
+/// One action, as the interface defines it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "type", rename_all = "SCREAMING_SNAKE_CASE", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub(crate) enum Action {
+    Move {
+        position: Point,
+        #[serde(default)]
+        duration_ms: u64,
+    },
+    Click {
+        position: Option<Point>,
+        #[serde(default)]
+        button: MouseButton,
+        #[serde(default = "one")]
+        count: u8,
+        #[serde(default)]
+        hold_ms: u64,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
+    },
+    ButtonDown {
+        #[serde(default)]
+        button: MouseButton,
+    },
+    ButtonUp {
+        #[serde(default)]
+        button: MouseButton,
+    },
+    Drag {
+        path: Vec<Point>,
+        #[serde(default)]
+        button: MouseButton,
+        duration_ms: Option<u64>,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
+    },
+    Scroll {
+        position: Option<Point>,
+        #[serde(default)]
+        delta_x: i32,
+        #[serde(default)]
+        delta_y: i32,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
+    },
+    KeyPress {
+        key: Key,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
+        #[serde(default = "one")]
+        count: u8,
+        #[serde(default)]
+        hold_ms: u64,
+    },
+    KeyDown {
+        key: Key,
+    },
+    KeyUp {
+        key: Key,
+    },
+    TypeText {
+        text: String,
+    },
+    Wait {
+        duration_ms: u64,
+    },
+}
+
+const fn one() -> u8 {
+    1
+}
+
+impl Action {
+    /// The least time it takes, in milliseconds.
+    fn duration(&self) -> u64 {
+        match self {
+            Self::Move { duration_ms, .. } | Self::Wait { duration_ms } => *duration_ms,
+            Self::Click { hold_ms, .. } => *hold_ms,
+            Self::Drag { path, duration_ms, .. } => duration_ms.unwrap_or_else(|| natural_drag(path)),
+            Self::KeyPress { count, hold_ms: 0, .. } => u64::from(*count) * KEY_MS,
+            Self::KeyPress { count, hold_ms, .. } => u64::from(*count) * hold_ms + u64::from(count.saturating_sub(1)) * PRESS_GAP_MS,
+            Self::TypeText { text } => u64::try_from(text.chars().count()).unwrap_or(u64::MAX).saturating_mul(KEY_MS),
+            Self::ButtonDown { .. } | Self::ButtonUp { .. } | Self::Scroll { .. } | Self::KeyDown { .. } | Self::KeyUp { .. } => 0,
+        }
+    }
+
+    /// Checks the limits its type alone does not, against a picture of this size.
+    fn check(&self, (width, height): (u32, u32)) -> Result<(), String> {
+        let inside = |p: &Point| {
+            let ok = p.x < width && p.y < height;
+            ok.then_some(()).ok_or_else(|| format!("position ({}, {}) is outside the {width}x{height} picture", p.x, p.y))
+        };
+        let within = |name: &str, ms: u64| (ms <= MAX_STEP_MS).then_some(()).ok_or_else(|| format!("{name} must be at most {MAX_STEP_MS}"));
+        match self {
+            Self::Move { position, duration_ms } => inside(position).and_then(|()| within("durationMs", *duration_ms)),
+            Self::Click { position, count, hold_ms, .. } => {
+                position.as_ref().map_or(Ok(()), inside)?;
+                if !(1..=MAX_CLICKS).contains(count) {
+                    return Err(format!("count must be 1-{MAX_CLICKS}"));
+                }
+                within("holdMs", *hold_ms)
+            }
+            Self::Drag { path, duration_ms, .. } => {
+                if !(2..=MAX_DRAG_POINTS).contains(&path.len()) {
+                    return Err(format!("path must have 2-{MAX_DRAG_POINTS} points"));
+                }
+                path.iter().try_for_each(inside)?;
+                within("durationMs", duration_ms.unwrap_or(0))
+            }
+            Self::Scroll { position, delta_x, delta_y, .. } => {
+                position.as_ref().map_or(Ok(()), inside)?;
+                match (*delta_x, *delta_y) {
+                    (0, 0) => Err("deltaX or deltaY is required".into()),
+                    (x, y) if [x, y].iter().all(|d| (-MAX_SCROLL..=MAX_SCROLL).contains(d)) => Ok(()),
+                    _ => Err(format!("deltaX and deltaY must be from -{MAX_SCROLL} to {MAX_SCROLL}")),
+                }
+            }
+            Self::KeyPress { count, hold_ms, .. } => {
+                if !(1..=MAX_PRESSES).contains(count) {
+                    return Err(format!("count must be 1-{MAX_PRESSES}"));
+                }
+                within("holdMs", *hold_ms)
+            }
+            Self::TypeText { text } => match text.chars().count() {
+                0 => Err("text is required".into()),
+                n if n > MAX_TEXT => Err(format!("text is longer than {MAX_TEXT} characters")),
+                _ => Ok(()),
+            },
+            Self::Wait { duration_ms: 0 } => Err(format!("durationMs must be 1-{MAX_STEP_MS}")),
+            Self::Wait { duration_ms } => within("durationMs", *duration_ms),
+            Self::ButtonDown { .. } | Self::ButtonUp { .. } | Self::KeyDown { .. } | Self::KeyUp { .. } => Ok(()),
+        }
+    }
+}
+
+/// The distance between two points, in pixels.
+pub(crate) fn distance(a: Point, b: Point) -> f64 {
+    (f64::from(a.x) - f64::from(b.x)).hypot(f64::from(a.y) - f64::from(b.y))
+}
+
+/// How long a drag with no duration takes: about as long as a hand would.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to DRAG_MS
+pub(crate) fn natural_drag(path: &[Point]) -> u64 {
+    let length: f64 = path.windows(2).map(|p| distance(p[0], p[1])).sum();
+    (length / DRAG_PX_PER_MS).clamp(*DRAG_MS.start(), *DRAG_MS.end()) as u64
+}
+
+/// The whole list, or the first thing wrong with it. `size` is the observed
+/// picture's.
+pub(crate) fn parse(body: &Value, size: (u32, u32)) -> Result<Vec<Action>, RpcError> {
+    let list = body.get("actions").and_then(Value::as_array).filter(|a| !a.is_empty());
+    let list = list.ok_or_else(|| RpcError::invalid_params("actions must list at least one action"))?;
+    if list.len() > MAX_ACTIONS {
+        return Err(too_long(format!("{} actions; the most in one list is {MAX_ACTIONS}", list.len())));
+    }
+    let actions = list
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let action = Action::deserialize(v).map_err(|e| e.to_string());
+            action
+                .and_then(|a| a.check(size).map(|()| a))
+                .map_err(|e| fail(error_codes::INVALID_PARAMS, "ACTION_INVALID", format!("actions[{i}]: {e}; nothing was sent")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = actions.iter().map(Action::duration).fold(0, u64::saturating_add);
+    if total > MAX_DURATION_MS {
+        return Err(too_long(format!("the actions take at least {total} ms; the longest one list may take is {MAX_DURATION_MS} ms")));
+    }
+    Ok(actions)
+}
+
+fn too_long(message: String) -> RpcError {
+    fail(error_codes::INVALID_PARAMS, "BATCH_TOO_LONG", format!("{message}; send them in several perform-actions. Nothing was sent"))
+        .with_data("maxBatchActions", json!(MAX_ACTIONS))
+        .with_data("maxBatchDuration", json!(MAX_DURATION_MS))
+}
+
+/// `keepHeldMs`: how long what is still down may stay down.
+pub(crate) fn keep_held(body: &Value) -> Result<u64, RpcError> {
+    match body.get("keepHeldMs") {
+        None | Some(Value::Null) => Ok(0),
         Some(v) => v
             .as_u64()
-            .filter(|ms| *ms <= MAX_SETTLE_MS)
-            .ok_or_else(|| invalid_observe(format!("observe.settleMs must be 0-{MAX_SETTLE_MS}")))?,
-    };
-    if let Some(format) = options.get("responseFormat")
-        && !matches!(format.as_str(), Some("BASE64" | "URL"))
-    {
-        return Err(invalid_observe(format!("unknown responseFormat {format}")));
-    }
-    let mut observe = json!({"sessionId": body.get("sessionId"), "target": body.get("target")});
-    for key in ["include", "responseFormat"] {
-        if let Some(v) = options.get(key) {
-            observe[key] = v.clone();
-        }
-    }
-    Ok(Some((observe, Duration::from_millis(settle))))
-}
-
-fn invalid_observe(message: impl Into<String>) -> RpcError {
-    fail(error_codes::INVALID_PARAMS, "OBSERVE_INVALID", message).with_data("type", json!("INVALID_PARAMS"))
-}
-
-fn parse(name: &str, body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    Ok(match name {
-        "click" => click_input(body, b)?,
-        "move-pointer" => {
-            let Point { x, y } = point(body.get("position"), b)?;
-            Input::MovePointer { x, y }
-        }
-        "drag" => drag_input(body, b)?,
-        "scroll" => scroll_input(body, b)?,
-        "perform-element-action" => {
-            let el = element(body, b)?;
-            let action = str_field(body, "action")?;
-            if action == "set-value" {
-                return Err(RpcError::invalid_params("use computer-use/set-element-value to set a value"));
-            }
-            if !el.actions.iter().any(|a| a == action) {
-                return Err(RpcError::invalid_params(format!(
-                    "element {} does not offer {action:?}; it offers {:?}",
-                    el.element_id, el.actions
-                )));
-            }
-            Input::ElementAction { element_id: el.element_id.clone(), action: action.to_owned() }
-        }
-        "set-element-value" => {
-            let el = element(body, b)?;
-            if !el.actions.iter().any(|a| a == "set-value") {
-                return Err(RpcError::invalid_params(format!("element {} is not editable", el.element_id)));
-            }
-            let value = str_field(body, "value")?;
-            if value.chars().count() > MAX_TEXT {
-                return Err(RpcError::invalid_params(format!("value is longer than {MAX_TEXT} characters")));
-            }
-            Input::SetElementValue { element_id: el.element_id.clone(), value: value.to_owned() }
-        }
-        "type-text" => {
-            let text = str_field(body, "text")?;
-            if text.chars().count() > MAX_TEXT {
-                return Err(RpcError::invalid_params(format!("text is longer than {MAX_TEXT} characters")));
-            }
-            Input::TypeText(text.to_owned())
-        }
-        _ => {
-            let keys: Vec<String> = body
-                .get("keys")
-                .and_then(Value::as_array)
-                .map_or_default(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-            let ok = |k: &String| !k.is_empty() && k.len() <= 24 && k.chars().all(|c| c.is_ascii_alphanumeric() || "+-_".contains(c));
-            if keys.is_empty() || keys.len() > 8 || !keys.iter().all(ok) {
-                return Err(RpcError::invalid_params("keys must be 1-8 key names, e.g. [\"ctrl+a\"] or [\"Backspace\"]"));
-            }
-            Input::PressKeys(keys)
-        }
-    })
-}
-
-fn button(body: &Value) -> Result<Button, RpcError> {
-    match body.get("button").and_then(Value::as_str).unwrap_or("left") {
-        "left" => Ok(Button::Left),
-        "right" => Ok(Button::Right),
-        "middle" => Ok(Button::Middle),
-        other => Err(RpcError::invalid_params(format!("unknown button {other:?}"))),
+            .filter(|ms| *ms <= MAX_KEEP_MS)
+            .ok_or_else(|| RpcError::invalid_params(format!("keepHeldMs must be 0-{MAX_KEEP_MS}"))),
     }
 }
 
-/// The element `elementId` names, which must be in the observation.
-fn element<'a>(body: &Value, b: &'a Binding) -> Result<&'a Element, RpcError> {
-    let id = str_field(body, "elementId")?;
-    b.elements.iter().find(|e| e.element_id == id).ok_or_else(|| stale("the element is not in this observation"))
-}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
 
-/// A position inside the observation's capture.
-fn point(p: Option<&Value>, b: &Binding) -> Result<Point, RpcError> {
-    let p = p.ok_or_else(|| RpcError::invalid_params("position is required"))?;
-    if p.get("space").and_then(Value::as_str).is_some_and(|s| s != "capture-pixels") {
-        return Err(RpcError::invalid_params("position.space must be \"capture-pixels\""));
-    }
-    let coord = |k: &str| p.get(k).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
-    match (coord("x"), coord("y")) {
-        (Some(x), Some(y)) if x < b.width && y < b.height => Ok(Point { x, y }),
-        _ => Err(RpcError::invalid_params(format!("position must be inside the {}x{} capture", b.width, b.height))),
-    }
-}
+    const SIZE: (u32, u32) = (160, 100);
 
-fn click_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let button = button(body)?;
-    let count = u8::try_from(body.get("clickCount").and_then(Value::as_u64).unwrap_or(1)).ok().filter(|c| (1..=3).contains(c));
-    let count = count.ok_or_else(|| RpcError::invalid_params("clickCount must be 1, 2 or 3"))?;
-    if body.get("elementId").is_some() {
-        let el = element(body, b)?;
-        // Prefer semantic invocation when the element supports it.
-        if button == Button::Left && count == 1 && el.actions.iter().any(|a| a == "press") {
-            return Ok(Input::ElementAction { element_id: el.element_id.clone(), action: "press".into() });
+    fn check(actions: Value) -> Result<Vec<Action>, RpcError> {
+        parse(&json!({ "actions": actions }), SIZE)
+    }
+
+    #[test]
+    fn every_kind_is_read_with_its_defaults() {
+        let at = json!({"x": 1, "y": 2});
+        let all = check(json!([
+            {"type": "MOVE", "position": at, "durationMs": 100},
+            {"type": "CLICK"},
+            {"type": "BUTTON_DOWN", "button": "RIGHT"},
+            {"type": "BUTTON_UP", "button": "RIGHT"},
+            {"type": "DRAG", "path": [at, {"x": 9, "y": 9}]},
+            {"type": "SCROLL", "deltaY": -3, "modifiers": ["CONTROL"]},
+            {"type": "KEY_PRESS", "key": "A"},
+            {"type": "KEY_DOWN", "key": "Shift"},
+            {"type": "KEY_UP", "key": "Shift"},
+            {"type": "TYPE_TEXT", "text": "hi"},
+            {"type": "WAIT", "durationMs": 5},
+        ]))
+        .unwrap();
+        assert_eq!(all.len(), KINDS.len());
+        assert_eq!(all[1], Action::Click { position: None, button: MouseButton::Left, count: 1, hold_ms: 0, modifiers: vec![] });
+        assert!(matches!(&all[6], Action::KeyPress { key, count: 1, .. } if key.shift && key.name == "a" && key.value == "A"));
+    }
+
+    #[test]
+    fn one_bad_action_refuses_the_list_and_is_named() {
+        let good = json!({"type": "CLICK", "position": {"x": 1, "y": 1}});
+        for bad in [
+            json!({"type": "TAP"}),
+            json!({"type": "CLICK", "position": {"x": 160, "y": 1}}),
+            json!({"type": "CLICK", "position": {"x": -1, "y": 1}}),
+            json!({"type": "CLICK", "count": 4}),
+            json!({"type": "CLICK", "clickCount": 2}),
+            json!({"type": "CLICK", "button": "left"}),
+            json!({"type": "CLICK", "holdMs": 10_001}),
+            json!({"type": "DRAG", "path": [{"x": 1, "y": 1}]}),
+            json!({"type": "SCROLL"}),
+            json!({"type": "SCROLL", "deltaY": 101}),
+            json!({"type": "KEY_PRESS", "key": "ctrl+a"}),
+            json!({"type": "KEY_PRESS", "key": "a", "count": 51}),
+            json!({"type": "TYPE_TEXT", "text": ""}),
+            json!({"type": "WAIT", "durationMs": 0}),
+            json!("CLICK"),
+        ] {
+            let e = check(json!([good, bad])).unwrap_err();
+            assert_eq!(
+                (e.code, e.data.as_ref().unwrap()["reason"].as_str()),
+                (error_codes::INVALID_PARAMS, Some("ACTION_INVALID")),
+                "{bad}"
+            );
+            assert!(e.message.starts_with("actions[1]: "), "{}", e.message);
         }
-        let r = el.bounds;
-        return Ok(Input::Click { x: r.x + r.width / 2, y: r.y + r.height / 2, button, count });
+        assert_eq!(check(json!([])).unwrap_err().code, error_codes::INVALID_PARAMS);
     }
-    let p = body.get("position").ok_or_else(|| RpcError::invalid_params("elementId or position is required"))?;
-    let Point { x, y } = point(Some(p), b)?;
-    Ok(Input::Click { x, y, button, count })
-}
 
-fn drag_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let path = body.get("path").and_then(Value::as_array).filter(|p| (2..=MAX_DRAG_POINTS).contains(&p.len()));
-    let path = path.ok_or_else(|| RpcError::invalid_params(format!("path must be 2-{MAX_DRAG_POINTS} positions")))?;
-    let path = path.iter().map(|p| point(Some(p), b)).collect::<Result<Vec<_>, _>>()?;
-    Ok(Input::Drag { path, button: button(body)? })
-}
-
-fn scroll_input(body: &Value, b: &Binding) -> Result<Input, RpcError> {
-    let Point { x, y } = point(body.get("position"), b)?;
-    let delta = |k: &str| match body.get(k) {
-        None => Ok(0),
-        Some(v) => v
-            .as_i64()
-            .and_then(|d| i32::try_from(d).ok())
-            .filter(|d| d.abs() <= MAX_SCROLL)
-            .ok_or_else(|| RpcError::invalid_params(format!("{k} must be a whole number of lines from -{MAX_SCROLL} to {MAX_SCROLL}"))),
-    };
-    let (dx, dy) = (delta("deltaX")?, delta("deltaY")?);
-    if dx == 0 && dy == 0 {
-        return Err(RpcError::invalid_params("deltaX or deltaY is required"));
+    #[test]
+    fn a_list_is_bounded_in_length_and_time() {
+        let wait = |ms: u64| json!({"type": "WAIT", "durationMs": ms});
+        let reason = |e: RpcError| e.data.unwrap()["reason"].clone();
+        assert_eq!(check(json!(vec![wait(1); MAX_ACTIONS])).unwrap().len(), MAX_ACTIONS);
+        assert_eq!(reason(check(json!(vec![wait(1); MAX_ACTIONS + 1])).unwrap_err()), "BATCH_TOO_LONG");
+        assert!(check(json!([wait(10_000), wait(5000)])).is_ok());
+        assert_eq!(reason(check(json!([wait(10_000), wait(5001)])).unwrap_err()), "BATCH_TOO_LONG");
+        assert_eq!(reason(check(json!([{"type": "TYPE_TEXT", "text": "x".repeat(751)}])).unwrap_err()), "BATCH_TOO_LONG");
     }
-    Ok(Input::Scroll { x, y, dx, dy })
+
+    #[test]
+    fn a_drag_without_a_duration_takes_as_long_as_its_path() {
+        let p = |x| Point { x, y: 0 };
+        assert_eq!(natural_drag(&[p(0), p(10)]), 100);
+        assert_eq!(natural_drag(&[p(0), p(600)]), 400);
+        assert_eq!(natural_drag(&[p(0), p(9000)]), 1000);
+    }
 }

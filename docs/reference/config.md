@@ -117,7 +117,7 @@ The Wifedive plugin (Windows; it speaks the Skydive protocol). Drive its calls w
 
 Both task limits are instance settings only. Active tasks, tasks whose origin item is still present and tasks referenced by retained items, files or deferred lists survive both limits. Removing a task removes files it alone owns. [Forget history](../guides/cli.md#forget-wifedive-history) clears the entire memory store on demand.
 
-Shortcut chords use the same names as computer-use `press-key`. Put any distinct modifiers before the final key and separate the names with `+`. Names are case-insensitive. Plain `tab` is reserved for reviews and returns [`HOTKEY_INVALID`](errors.md#hotkey_invalid). A chord such as `shift+tab` is allowed. Windows can refuse to register a valid chord.
+Shortcut chords use the names of the main keys, such as `ctrl`, `alt`, `shift`, `win`, `space`, `f5` and letters. Put any distinct modifiers before the final key and separate the names with `+`. Names are case-insensitive. Plain `tab` is reserved for reviews and returns [`HOTKEY_INVALID`](errors.md#hotkey_invalid). A chord such as `shift+tab` is allowed. Windows can refuse to register a valid chord.
 
 While a Wifedive review card is visible, pressing **Tab** alone continues the review without starting
 the `keyboard_quiet_period_ms` timer. Windows still delivers the key to the foreground app. A press

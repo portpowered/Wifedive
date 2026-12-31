@@ -1,5 +1,6 @@
-//! Key names, as `computer-use/press-key` takes them (`"ctrl+a"`,
-//! `"Backspace"`), mapped to Windows virtual-key codes. Plain data: it
+//! Key names, alone (`"Backspace"`) and in chords (`"ctrl+a"`), mapped to
+//! Windows virtual-key codes, and the W3C key values `computer-use` takes
+//! ([`web_key`]). Plain data: it
 //! compiles and is tested on every system.
 
 /// A Windows virtual-key code and whether it is an extended key (sent with
@@ -48,6 +49,15 @@ pub fn virtual_key(name: &str) -> Option<Key> {
         "menu" | "contextmenu" => ext(0x5D),
         "plus" => key(0xBB),
         "minus" | "-" => key(0xBD),
+        ";" => key(0xBA),
+        "," => key(0xBC),
+        "." => key(0xBE),
+        "/" => key(0xBF),
+        "`" => key(0xC0),
+        "[" => key(0xDB),
+        "\\" => key(0xDC),
+        "]" => key(0xDD),
+        "'" => key(0xDE),
         _ => return single(&lower),
     };
     Some(k)
@@ -73,6 +83,36 @@ pub fn chord(text: &str) -> Result<Vec<Key>, String> {
     // A trailing or doubled `+` would leave an empty name; `"ctrl++"` is not
     // a way to say plus (use `"ctrl+plus"`).
     text.split('+').map(|name| virtual_key(name).ok_or_else(|| name.to_owned())).collect()
+}
+
+/// Characters typed with Shift on a US keyboard, each before the character
+/// its key types alone.
+const SHIFTED: &str = "!1@2#3$4%5^6&7*8(9)0_-+=:;\"'<,>.?/~`{[}]|\\";
+
+/// A W3C `KeyboardEvent` key value (`"a"`, `"Enter"`, `"ArrowLeft"`, `" "`)
+/// as a name [`virtual_key`] knows, and whether the character needs Shift
+/// (`"A"`, `"!"`, by the US keyboard). `None` for a key this map lacks.
+#[must_use]
+pub fn web_key(value: &str) -> Option<(String, bool)> {
+    let mut chars = value.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        let name = value.to_ascii_lowercase();
+        return virtual_key(&name).map(|_| (name, false));
+    };
+    let mut pairs = SHIFTED.chars();
+    let mut unshifted = None;
+    while let (Some(with), Some(without)) = (pairs.next(), pairs.next()) {
+        if with == c {
+            unshifted = Some(without);
+        }
+    }
+    let name = match unshifted.unwrap_or(c).to_ascii_lowercase() {
+        ' ' => "space".to_owned(),
+        // `+` separates the keys of a chord, so its key goes by a name.
+        '=' => "plus".to_owned(),
+        plain => plain.to_string(),
+    };
+    virtual_key(&name).map(|_| (name, unshifted.is_some() || c.is_ascii_uppercase()))
 }
 
 /// Windows hotkey modifier bits, with the corresponding low-level hook keys.
@@ -191,6 +231,32 @@ mod tests {
         assert_eq!(virtual_key("left"), Some(ext(0x25)));
         assert_eq!(virtual_key("hyper"), None);
         assert_eq!(virtual_key(""), None);
+    }
+
+    #[test]
+    fn web_key_values_have_a_name_and_say_when_shift_is_needed() {
+        let named = |v: &str| web_key(v).map(|(n, shift)| (virtual_key(&n).map(|k| k.vk), shift));
+        for (value, vk, shift) in [
+            ("a", 0x41, false),
+            ("A", 0x41, true),
+            ("7", 0x37, false),
+            ("&", 0x37, true),
+            (" ", 0x20, false),
+            ("=", 0xBB, false),
+            ("+", 0xBB, true),
+            ("/", 0xBF, false),
+            ("|", 0xDC, true),
+            ("\"", 0xDE, true),
+            ("Enter", 0x0D, false),
+            ("ArrowLeft", 0x25, false),
+            ("Control", 0x11, false),
+            ("F5", 0x74, false),
+        ] {
+            assert_eq!(named(value), Some((Some(vk), shift)), "{value}");
+        }
+        assert_eq!(web_key("\u{e9}"), None);
+        assert_eq!(web_key("Dead"), None);
+        assert_eq!(web_key(""), None);
     }
 
     #[test]

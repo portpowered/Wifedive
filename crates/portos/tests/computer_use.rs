@@ -135,26 +135,25 @@ fn mcp_observe_act_observe_with_image_blocks() {
     assert_eq!(routes.len(), 1, "{q}");
     assert_eq!((&routes[0]["instanceId"], &routes[0]["nativeId"]), (&json!("computer"), &json!("computer")));
     let ops: Vec<&str> = routes[0]["attributes"]["supported-operations"].as_array().unwrap().iter().map(|o| o.as_str().unwrap()).collect();
-    assert!(ops.contains(&"observe") && ops.contains(&"click") && !ops.iter().any(|o| o.contains("batch")), "{ops:?}");
+    assert!(ops.contains(&"observe") && ops.contains(&"perform-actions") && !ops.contains(&"click"), "{ops:?}");
 
     let s = m.control("computer-use/start-session", json!({}));
     assert_eq!(s["isError"], false, "{s}");
     let sid = s["structuredContent"]["response"]["body"]["sessionId"].as_str().unwrap().to_owned();
-    let target = json!({"appId": "fixture-app", "windowId": "win-1"});
 
-    let o1 = m.control("computer-use/observe", json!({"sessionId": sid, "target": target, "responseFormat": "BASE64"}));
+    let o1 = m.control("computer-use/observe", json!({"sessionId": sid, "windowId": "win-1", "responseFormat": "BASE64"}));
     let blocks = o1["content"].as_array().unwrap();
     let image = blocks.iter().find(|b| b["type"] == "image").expect("image content block");
     assert_eq!(image["mimeType"], "image/png");
-    let body = &o1["structuredContent"]["response"]["body"];
+    let body = &o1["structuredContent"]["response"]["body"]["observation"];
     assert!(body["image"].get("data").is_none(), "bytes only in the image block");
     let obs = body["observationId"].as_str().unwrap().to_owned();
-    let button = body["elements"][0]["elementId"].as_str().unwrap().to_owned();
 
-    let c = m.control("computer-use/click", json!({"sessionId": sid, "observationId": obs, "target": target, "elementId": button}));
-    assert_eq!(c["structuredContent"]["response"]["body"]["status"], "executed", "{c}");
+    let click = json!([{"type": "CLICK", "position": {"x": 20, "y": 20}}]);
+    let c = m.control("computer-use/perform-actions", json!({"sessionId": sid, "observationId": obs, "actions": click}));
+    assert_eq!(c["structuredContent"]["response"]["body"]["outcome"], "COMPLETED", "{c}");
 
-    let o2 = m.control("computer-use/observe", json!({"sessionId": sid, "target": target}));
+    let o2 = m.control("computer-use/observe", json!({"sessionId": sid}));
     let image2 = o2["content"].as_array().unwrap().iter().find(|b| b["type"] == "image").unwrap().clone();
     assert_ne!(image["data"], image2["data"], "the click is visible in the next observation");
 
@@ -266,27 +265,36 @@ allowed_apps = []
     assert!(err.contains("allowed_apps"), "{err}");
 
     let sid = ok(control("computer", "start-session", &json!({})))["sessionId"].as_str().unwrap().to_owned();
-    let target = json!({"appId": "fixture-app", "windowId": "win-1"});
-    let (code, _, err) = control("computer", "observe", &json!({"sessionId": sid, "target": {"appId": "other-app", "windowId": "win-2"}}));
+    let (code, _, err) = control("computer", "observe", &json!({"sessionId": sid, "windowId": "win-2"}));
     assert_eq!(code, Some(8), "{err}");
-    let o = ok(control("computer", "observe", &json!({"sessionId": sid, "target": target, "include": ["accessibility-tree"]})));
-    let obs = o["observationId"].as_str().unwrap();
+    let o = ok(control("computer", "observe", &json!({"sessionId": sid, "windowId": "win-1"})))["observation"].clone();
 
     // Stale: an unknown observation is refused, nothing is applied.
-    let (code, _, err) =
-        control("computer", "click", &json!({"sessionId": sid, "observationId": "obs-x", "target": target, "position": {"x": 1, "y": 1}}));
+    let list = |observation: &Value, actions: Value| json!({"sessionId": sid, "observationId": observation, "actions": actions});
+    let click = json!([{"type": "CLICK", "position": {"x": 20, "y": 20}}]);
+    let (code, _, err) = control("computer", "perform-actions", &list(&json!("obs-x"), click.clone()));
     assert_eq!(code, Some(7));
     assert!(err.contains("observe again"), "{err}");
-    let r = ok(control(
-        "computer",
-        "click",
-        &json!({"sessionId": sid, "observationId": obs, "target": target, "position": {"x": 20, "y": 20}}),
-    ));
-    assert_eq!(r["status"], "executed");
+    let r = ok(control("computer", "perform-actions", &list(&o["observationId"], click)));
+    assert_eq!(r["outcome"], "COMPLETED");
+
+    // A stop from another client reaches a list that is running.
+    let long = list(&o["observationId"], json!([{"type": "KEY_DOWN", "key": "Shift"}, {"type": "WAIT", "durationMs": 10_000}]));
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| ok(control("computer", "perform-actions", &long)));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !running.is_finished() {
+            // Until one lands while the list runs: an earlier one stops nothing.
+            assert!(Instant::now() < deadline, "the list was never stopped");
+            ok(control("computer", "stop-actions", &json!({"sessionId": sid})));
+        }
+        let r = running.join().unwrap();
+        assert_eq!((&r["outcome"], &r["stopReason"], &r["heldKeys"]), (&json!("STOPPED"), &json!("STOP_REQUESTED"), &json!([])), "{r}");
+    });
 
     // Stop: an ended session is gone, and the daemon stops cleanly.
     ok(control("computer", "end-session", &json!({"sessionId": sid})));
-    let (code, _, _) = control("computer", "observe", &json!({"sessionId": sid, "target": target}));
+    let (code, _, _) = control("computer", "observe", &json!({"sessionId": sid}));
     assert_eq!(code, Some(7));
     assert_eq!(portos(h, &["stop"]).0, Some(0));
     let deadline = Instant::now() + Duration::from_secs(20);

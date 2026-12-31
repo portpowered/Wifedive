@@ -45,16 +45,6 @@ pub struct WindowRef {
     pub epoch: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Element {
-    pub element_id: String,
-    pub role: String,
-    pub name: String,
-    pub actions: Vec<String>,
-    pub bounds: Rect,
-}
-
 /// One capture of a window (or of the display for `snapshot`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,7 +55,6 @@ pub struct NativeObservation {
     /// The capture as PNG or JPEG bytes; [`image_mime`](crate::encode::image_mime) tells which.
     #[serde(with = "crate::remote::base64_bytes", alias = "png")]
     pub image: Vec<u8>,
-    pub elements: Vec<Element>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,47 +65,46 @@ pub enum Button {
     Middle,
 }
 
-/// Input already validated against a live observation by the plugin.
+/// One step of input, already validated against a live observation by the
+/// plugin. Timing, repetition across a hold and what stays down are the
+/// plugin's: it turns `perform-actions` into these, and a backend does each
+/// one at once.
+///
+/// On the helper wire: `{"type": "scroll", "args": {"dx": 0, ...}}`, `{"type": "type-text", "args": "hi"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-/// On the helper wire: `{"type": "click", "args": {"x": 1, ...}}`, `{"type": "type-text", "args": "hi"}`.
 #[serde(tag = "type", content = "args", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum Input {
+    /// Clicks `count` times at `at`, or where the pointer is.
     Click {
-        x: u32,
-        y: u32,
+        at: Option<Point>,
         button: Button,
         count: u8,
     },
-    /// Moves the pointer without pressing anything.
+    /// Moves the pointer. With `dragging`, a button is down and the window
+    /// may be moving with the pointer, so only that no other window is at
+    /// the point is checked.
     MovePointer {
-        x: u32,
-        y: u32,
+        to: Point,
+        dragging: bool,
     },
-    /// Presses `button` at the first point, moves through the rest in order
-    /// and releases at the last. A backend releases the button on error.
-    Drag {
-        path: Vec<Point>,
-        button: Button,
-    },
-    /// Wheel scroll at a point, in lines: positive `dy` scrolls down,
-    /// positive `dx` scrolls right.
+    /// Presses a button where the pointer is and leaves it down.
+    ButtonDown(Button),
+    /// Lets go of a button. Never refused: a release harms no window.
+    ButtonUp(Button),
+    /// Wheel scroll at `at`, or where the pointer is, in notches: positive
+    /// `dy` scrolls down, positive `dx` scrolls right.
     Scroll {
-        x: u32,
-        y: u32,
+        at: Option<Point>,
         dx: i32,
         dy: i32,
     },
-    ElementAction {
-        element_id: String,
-        action: String,
-    },
-    /// Replaces an editable element's value (its `set-value` action).
-    SetElementValue {
-        element_id: String,
-        value: String,
-    },
     TypeText(String),
+    /// Presses and releases chords (`"ctrl+a"`) one after another.
     PressKeys(Vec<String>),
+    /// Presses a key and leaves it down.
+    KeyDown(String),
+    /// Lets go of a key. Never refused.
+    KeyUp(String),
 }
 
 /// A point in capture pixels.
@@ -191,10 +179,6 @@ pub trait ComputerBackend: Send + Sync + 'static {
     /// Captures the whole display (`snapshot/get-snapshot`).
     fn capture_display(&self) -> impl Future<Output = BackendResult<NativeObservation>> + Send;
     fn act(&self, action: ValidatedAction) -> impl Future<Output = BackendResult<()>> + Send;
-    /// Starts an application by its stable identity. The plugin has already
-    /// checked it against the session's allowlist; a backend never takes a
-    /// path or arguments from the caller.
-    fn launch(&self, app_id: &str) -> impl Future<Output = BackendResult<()>> + Send;
     /// Finds an installed application by the name a person would use
     /// (`chrome`, `Google Chrome`, `notepad.exe`) and reports its stable
     /// identity, or `NotFound`. It starts nothing: the plugin decides
@@ -212,6 +196,14 @@ pub trait ComputerBackend: Send + Sync + 'static {
     fn open(&self, app_id: &str, url: Option<&str>) -> impl Future<Output = BackendResult<()>> + Send;
     /// Brings a window to the front.
     fn focus(&self, window_id: &str) -> impl Future<Output = BackendResult<()>> + Send;
-    /// Releases held keys and buttons (session end, error, revoke).
+    /// Starts or stops watching the person's own keyboard and mouse. A
+    /// backend that cannot watch does nothing.
+    fn watch_person(&self, watch: bool) -> impl Future<Output = ()> + Send;
+    /// How long ago the person last used the keyboard or mouse, in
+    /// milliseconds, while watched. Injected input, ours or another
+    /// program's, does not count. `None`: not since the watch began, or not
+    /// known here.
+    fn person_idle(&self) -> impl Future<Output = Option<u64>> + Send;
+    /// Lets go of every key and button this backend holds down.
     fn release_input(&self) -> impl Future<Output = BackendResult<()>> + Send;
 }

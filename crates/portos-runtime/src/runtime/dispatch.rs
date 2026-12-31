@@ -4,14 +4,15 @@ use portos_domain::protocol::DispatchResult;
 
 use super::{
     Arc, BTreeMap, CommandGuard, CommandStatus, DEFAULT_DISPATCH_TIMEOUT_MS, DispatchParams, DispatchReport, LOCAL_ONLY_MESSAGES, Map,
-    MessageRef, Mutex, Origin, Outcome, RECENT_COMMANDS, Route, RpcError, Runtime, Value, VecDeque, WIFEDIVE_TASKS, error_codes, json,
-    now_rfc3339,
+    MessageRef, Mutex, Origin, Outcome, RECENT_COMMANDS, Route, RpcError, Runtime, STOPS, Value, VecDeque, WIFEDIVE_TASKS, error_codes,
+    json, now_rfc3339,
 };
 
 impl Runtime {
     /// Dispatches one canonical message to one route.
     ///
-    /// Commands to a route are serialized except for Wifedive's independent snapshot read.
+    /// Commands to a route are serialized, except for Wifedive's independent snapshot read
+    /// and the messages that stop computer use, which reach a command that is running.
     /// Commands to different routes run concurrently. A lost worker yields `OUTCOME_UNKNOWN`.
     pub async fn dispatch(
         &self,
@@ -35,7 +36,13 @@ impl Runtime {
         let route = self.resolve(target).await?;
         // Serialize reads separately, before acquiring a worker slot. A slow disk can
         // occupy only one slot, and a slow call command cannot hold up a snapshot.
-        let lane = if operation == WIFEDIVE_TASKS { self.snapshot_lane.clone() } else { self.lane(&route.local_route_id) };
+        let lane = if operation == WIFEDIVE_TASKS {
+            self.snapshot_lane.clone()
+        } else if STOPS.contains(&operation) {
+            Arc::default()
+        } else {
+            self.lane(&route.local_route_id)
+        };
         let _serial = lane.lock().await;
         // Resolved again once it is this command's turn: while it waited, the
         // instance may have been replaced or the route removed (test plan
@@ -240,6 +247,13 @@ mod tests {
         let route = runtime.resolve("kitchen").await.unwrap();
         let lane = runtime.lane(&route.local_route_id);
         let guard = lane.lock().await;
+        // A stop does not wait for the command it stops.
+        for name in ["stop-actions", "end-session"] {
+            let message = MessageRef::parse(&format!("computer-use/{name}")).unwrap();
+            let stop = runtime.dispatch("kitchen", message, json!({}), Origin::Local, None);
+            let answer = tokio::time::timeout(Duration::from_secs(1), stop).await.expect("past the lane");
+            assert_eq!(answer.unwrap_err().kind(), Some("UNSUPPORTED"), "the mock is no computer");
+        }
         let read = |origin| runtime.dispatch("kitchen", MessageRef::parse("wifedive/get-tasks").unwrap(), json!({}), origin, None);
         for origin in [Origin::Mcp, Origin::Cloud] {
             let forget =

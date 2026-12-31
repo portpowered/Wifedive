@@ -85,11 +85,11 @@ pub fn move_to(x: i32, y: i32) -> io::Result<()> {
     send(&[move_input(x, y)])
 }
 
-/// Moves to a screen point and clicks `count` times, as one batch so no
-/// other input interleaves.
-pub fn click(x: i32, y: i32, button: Button, count: u32) -> io::Result<()> {
+/// Clicks `count` times at a screen point, or where the pointer is, as one
+/// batch so no other input interleaves.
+pub fn click(at: Option<(i32, i32)>, button: Button, count: u32) -> io::Result<()> {
     let (down, up) = button_flags(button);
-    let mut inputs = vec![move_input(x, y)];
+    let mut inputs: Vec<INPUT> = at.map(|(x, y)| move_input(x, y)).into_iter().collect();
     for _ in 0..count {
         inputs.push(mouse(0, 0, down, 0));
         inputs.push(mouse(0, 0, up, 0));
@@ -103,16 +103,21 @@ pub fn button(x: i32, y: i32, button: Button, down: bool) -> io::Result<()> {
     send(&[move_input(x, y), mouse(0, 0, if down { press } else { release }, 0)])
 }
 
+/// Presses a button where the pointer is.
+pub fn press(button: Button) -> io::Result<()> {
+    send(&[mouse(0, 0, button_flags(button).0, 0)])
+}
+
 /// Releases a button where the pointer is.
 pub fn release(button: Button) -> io::Result<()> {
     send(&[mouse(0, 0, button_flags(button).1, 0)])
 }
 
-/// Moves to a screen point and scrolls by lines: `dy` positive scrolls down,
-/// `dx` positive scrolls right.
-pub fn wheel(x: i32, y: i32, dx: i32, dy: i32) -> io::Result<()> {
+/// Scrolls by lines at a screen point, or where the pointer is: `dy`
+/// positive scrolls down, `dx` positive scrolls right.
+pub fn wheel(at: Option<(i32, i32)>, dx: i32, dy: i32) -> io::Result<()> {
     let notches = |lines: i32| lines.saturating_mul(WHEEL_DELTA.cast_signed()).cast_unsigned();
-    let mut inputs = vec![move_input(x, y)];
+    let mut inputs: Vec<INPUT> = at.map(|(x, y)| move_input(x, y)).into_iter().collect();
     if dy != 0 {
         // A positive wheel value scrolls up, away from the user.
         inputs.push(mouse(0, 0, MOUSEEVENTF_WHEEL, notches(dy.saturating_neg())));

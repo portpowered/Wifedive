@@ -22,8 +22,10 @@
 //!   every point (not covered by another). Otherwise nothing is sent and the
 //!   error asks for a fresh observation.
 //!
-//! Not yet: the accessibility tree (UI Automation). Observations carry no
-//! elements, and element actions are not advertised. An application is
+//! - The person's own keyboard and mouse are watched with low-level hooks
+//!   while a session is open.
+//!
+//! Not yet: the accessibility tree (UI Automation). An application is
 //! identified by its executable's file name (`notepad.exe`), not yet by a
 //! verified identity (package family name or signature): for an app found
 //! in the Start menu, the program its shortcut or package manifest names
@@ -46,7 +48,7 @@ use portos_windows_desktop::{self as win, Pixels, ScreenRect, TopWindow, WindowH
 
 use crate::OPERATIONS;
 use crate::backend::{
-    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, Button, ComputerBackend, Input, NativeObservation,
+    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, Button, ComputerBackend, Input, NativeObservation, Point,
     ValidatedAction, WindowRef,
 };
 use crate::encode::{fit_image, shrink};
@@ -69,8 +71,6 @@ const KEY_PACE: Duration = Duration::from_millis(20);
 /// 30 s command timeout. Text longer than a target can take in this time is
 /// stopped part way (`OUTCOME_UNKNOWN`, saying how much went in).
 const MAX_TYPING: Duration = Duration::from_secs(25);
-/// Operations this backend cannot do yet (no UI Automation).
-const NOT_YET: [&str; 2] = ["perform-element-action", "set-element-value"];
 
 /// How the last observation of a window maps capture pixels to the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +93,13 @@ impl Capture {
     /// Recheck the exact mapping copied from the cache. Another observation
     /// can replace it between the engine's live-window check and this step.
     fn plan(self, frame: ScreenRect, screen: ScreenRect, action: ValidatedAction) -> BackendResult<Step> {
+        // While dragging, positions are of the picture the drag began in,
+        // wherever the window is by now.
+        let dragging = matches!(action.input, Input::MovePointer { dragging: true, .. });
+        let release = matches!(action.input, Input::ButtonUp(_) | Input::KeyUp(_));
+        if dragging || release {
+            return Step::plan(action.input, &self);
+        }
         if self.epoch != action.window.epoch || epoch(frame, screen, self.scaled) != action.window.epoch {
             return Err(not_found("the window, displays or capture size changed since the observation"));
         }
@@ -116,17 +123,30 @@ struct State {
     windows: HashMap<String, (WindowHandle, u32)>,
     next: u64,
     captures: HashMap<String, Capture>,
-    /// A button a drag pressed and has not released yet.
-    held: Option<win::Button>,
+    /// Buttons and keys this backend holds down.
+    buttons: Vec<win::Button>,
+    keys: Vec<keys::Key>,
     /// Application ID → the Start menu entry `resolve_application` found
     /// it as, which `launch` opens.
     start_menu: HashMap<String, String>,
+}
+
+/// The watch on the person's own input, and when it last saw some.
+#[derive(Default)]
+struct Person {
+    monitor: Option<win::ActivityMonitor>,
+    last: Arc<Mutex<Option<Instant>>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The native Windows backend. Cloning shares state.
 #[derive(Clone, Default)]
 pub struct WindowsBackend {
     state: Arc<Mutex<State>>,
+    person: Arc<Mutex<Person>>,
     inventory: ApplicationInventory,
 }
 
@@ -192,45 +212,51 @@ fn button(b: Button) -> win::Button {
 /// What to send, in screen coordinates, worked out before anything is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
-    Click { at: (i32, i32), button: win::Button, count: u32 },
-    Move { at: (i32, i32) },
-    Drag { path: Vec<(i32, i32)>, button: win::Button },
-    Wheel { at: (i32, i32), dx: i32, dy: i32 },
+    Click { at: Option<(i32, i32)>, button: win::Button, count: u32 },
+    Move { to: (i32, i32), dragging: bool },
+    Button { button: win::Button, down: bool },
+    Wheel { at: Option<(i32, i32)>, dx: i32, dy: i32 },
     Type(String),
     Keys(Vec<Vec<keys::Key>>),
+    Key { key: keys::Key, down: bool },
+}
+
+fn unknown_key(key: &str, name: &str) -> BackendError {
+    BackendError::new(BackendErrorKind::Unsupported, format!("key {key:?} (in {name:?}) is not one this backend knows"))
 }
 
 impl Step {
     fn plan(input: Input, c: &Capture) -> BackendResult<Self> {
+        let point = |p: Point| c.to_screen(p.x, p.y);
+        let key = |name: &str| keys::virtual_key(name).ok_or_else(|| unknown_key(name, name));
         Ok(match input {
-            Input::Click { x, y, button: b, count } => Self::Click { at: c.to_screen(x, y), button: button(b), count: u32::from(count) },
-            Input::MovePointer { x, y } => Self::Move { at: c.to_screen(x, y) },
-            Input::Drag { path, button: b } => Self::Drag { path: path.iter().map(|p| c.to_screen(p.x, p.y)).collect(), button: button(b) },
-            Input::Scroll { x, y, dx, dy } => Self::Wheel { at: c.to_screen(x, y), dx, dy },
+            Input::Click { at, button: b, count } => Self::Click { at: at.map(point), button: button(b), count: u32::from(count) },
+            Input::MovePointer { to, dragging } => Self::Move { to: point(to), dragging },
+            Input::ButtonDown(b) => Self::Button { button: button(b), down: true },
+            Input::ButtonUp(b) => Self::Button { button: button(b), down: false },
+            Input::Scroll { at, dx, dy } => Self::Wheel { at: at.map(point), dx, dy },
             Input::TypeText(text) => Self::Type(text),
-            Input::PressKeys(names) => Self::Keys(
-                names
-                    .iter()
-                    .map(|n| {
-                        keys::chord(n).map_err(|k| {
-                            BackendError::new(BackendErrorKind::Unsupported, format!("key {k:?} (in {n:?}) is not one this backend knows"))
-                        })
-                    })
-                    .collect::<BackendResult<_>>()?,
-            ),
-            Input::ElementAction { .. } | Input::SetElementValue { .. } => {
-                return Err(BackendError::new(BackendErrorKind::Unsupported, "element actions need UI Automation, which is not built yet"));
+            Input::PressKeys(names) => {
+                Self::Keys(names.iter().map(|n| keys::chord(n).map_err(|k| unknown_key(&k, n))).collect::<BackendResult<_>>()?)
             }
+            Input::KeyDown(name) => Self::Key { key: key(&name)?, down: true },
+            Input::KeyUp(name) => Self::Key { key: key(&name)?, down: false },
         })
     }
 
-    /// The screen points the pointer goes to, which must all be on the
-    /// target window.
-    fn points(&self) -> Vec<(i32, i32)> {
+    /// A release harms no window, so it is sent whatever is in front.
+    fn is_release(&self) -> bool {
+        matches!(self, Self::Button { down: false, .. } | Self::Key { down: false, .. })
+    }
+
+    /// Where the pointer acts, which must be on the target window: the point
+    /// the step moves to, or where the pointer is.
+    fn point(&self) -> Option<(i32, i32)> {
         match self {
-            Self::Click { at, .. } | Self::Move { at } | Self::Wheel { at, .. } => vec![*at],
-            Self::Drag { path, .. } => path.clone(),
-            Self::Type(_) | Self::Keys(_) => vec![],
+            Self::Click { at, .. } | Self::Wheel { at, .. } => at.or_else(win::cursor_position),
+            Self::Move { to, .. } => Some(*to),
+            Self::Button { .. } => win::cursor_position(),
+            Self::Type(_) | Self::Keys(_) | Self::Key { .. } => None,
         }
     }
 
@@ -304,13 +330,40 @@ impl WindowsBackend {
         let (handle, pid) = self.with_state(|s| s.windows.get(window_id).copied()).ok_or_else(|| not_found("window not found"))?;
         win::window_info(handle).filter(|w| w.pid == pid).ok_or_else(|| not_found("the window has closed"))
     }
+
+    /// Starts an application the plugin allowed, by its ID.
+    async fn launch(&self, app_id: &str) -> BackendResult<()> {
+        if !launchable(app_id) {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!("{app_id:?} is not a program name this backend launches (like notepad.exe)"),
+            ));
+        }
+        // The Start menu entry this name was opened as; else the program
+        // the Run dialog finds; else a Start menu entry with this program.
+        let remembered = self.with_state(|s| s.start_menu.get(app_id).cloned());
+        let program = launcher_for(app_id).to_owned();
+        let inventory = self.inventory;
+        let launched = blocking("launching", move || {
+            if let Some(shell_id) = remembered {
+                return win::launch_start_app(&shell_id);
+            }
+            if (inventory.find_program)(&program).is_none()
+                && let Some(entry) = inventory.find_start_app(&program)?
+            {
+                return win::launch_start_app(&entry.shell_id);
+            }
+            win::launch(&program)
+        });
+        launched.await?.map_err(|e| not_found(e.to_string()))
+    }
 }
 
 impl ComputerBackend for WindowsBackend {
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
             kind: "native".into(),
-            operations: OPERATIONS.iter().filter(|o| !NOT_YET.contains(o)).map(|o| (*o).to_owned()).collect(),
+            operations: OPERATIONS.map(str::to_owned).to_vec(),
             // Windows has no per-app grant for capture or input; what the
             // user's session can reach, this process can.
             screen_capture_permission: true,
@@ -373,14 +426,13 @@ impl ComputerBackend for WindowsBackend {
             width: scaled.0,
             height: scaled.1,
             image,
-            elements: vec![],
         })
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
         let captured = blocking("capturing the display", || win::capture_screen().map(|(_, pixels)| encode(&pixels))).await?;
         let (width, height, image) = captured.map_err(|e| failed(format!("could not capture the display: {e}")))?;
-        Ok(NativeObservation { window: None, width, height, image, elements: vec![] })
+        Ok(NativeObservation { window: None, width, height, image })
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
@@ -388,47 +440,32 @@ impl ComputerBackend for WindowsBackend {
         let window = self.current(id)?;
         let capture = self.with_state(|s| s.captures.get(id).copied()).ok_or_else(|| not_found("observe the window first"))?;
         let step = capture.plan(window.rect, win::virtual_screen(), action)?;
-        let held = match &step {
-            Step::Drag { button, .. } => Some(*button),
-            _ => None,
-        };
-        self.with_state(|s| s.held = held.or(s.held));
+        // On record before it is sent: a press that may have gone in is let go.
+        self.with_state(|s| match step {
+            Step::Button { button, down: true } => s.buttons.push(button),
+            Step::Key { key, down: true } => s.keys.push(key),
+            _ => {}
+        });
         let handle = window.handle;
         let limit = step.time_limit();
         // The input stops itself at the deadline; the limit only catches a
         // call that hangs.
         let deadline = Instant::now() + limit;
-        let result = blocking_within("sending input", limit + CALL_TIMEOUT, move || send(handle, &step, deadline)).await;
-        if held.is_some() && result.as_ref().is_ok_and(Result::is_ok) {
-            self.with_state(|s| s.held = None);
+        let sent = step.clone();
+        let result = blocking_within("sending input", limit + CALL_TIMEOUT, move || send(handle, &sent, deadline)).await.flatten();
+        // Released, or refused before anything was sent: not held.
+        let gone = match &result {
+            Ok(()) => step.is_release(),
+            Err(e) => !step.is_release() && e.kind != BackendErrorKind::Failed,
+        };
+        if gone {
+            self.with_state(|s| match step {
+                Step::Button { button, .. } => s.buttons.retain(|b| *b != button),
+                Step::Key { key, .. } => s.keys.retain(|k| *k != key),
+                _ => {}
+            });
         }
-        result?
-    }
-
-    async fn launch(&self, app_id: &str) -> BackendResult<()> {
-        if !launchable(app_id) {
-            return Err(BackendError::new(
-                BackendErrorKind::Unsupported,
-                format!("{app_id:?} is not a program name this backend launches (like notepad.exe)"),
-            ));
-        }
-        // The Start menu entry this name was opened as; else the program
-        // the Run dialog finds; else a Start menu entry with this program.
-        let remembered = self.with_state(|s| s.start_menu.get(app_id).cloned());
-        let program = launcher_for(app_id).to_owned();
-        let inventory = self.inventory;
-        let launched = blocking("launching", move || {
-            if let Some(shell_id) = remembered {
-                return win::launch_start_app(&shell_id);
-            }
-            if (inventory.find_program)(&program).is_none()
-                && let Some(entry) = inventory.find_start_app(&program)?
-            {
-                return win::launch_start_app(&entry.shell_id);
-            }
-            win::launch(&program)
-        });
-        launched.await?.map_err(|e| not_found(e.to_string()))
+        result
     }
 
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
@@ -484,44 +521,81 @@ impl ComputerBackend for WindowsBackend {
         }
     }
 
+    async fn watch_person(&self, watch: bool) {
+        let person = Arc::clone(&self.person);
+        // Starting waits for the hooks, and stopping joins their thread.
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut p = lock(&person);
+            if !watch {
+                *p = Person::default();
+            } else if p.monitor.is_none() {
+                let last = Arc::clone(&p.last);
+                match win::ActivityMonitor::start(move || *lock(&last) = Some(Instant::now())) {
+                    Ok(m) => p.monitor = Some(m),
+                    Err(e) => eprintln!("computer use: cannot tell when the person uses the keyboard or mouse: {e}"),
+                }
+            }
+        })
+        .await;
+    }
+
+    async fn person_idle(&self) -> Option<u64> {
+        let last = Arc::clone(&lock(&self.person).last);
+        let at = (*lock(&last))?;
+        u64::try_from(at.elapsed().as_millis()).ok()
+    }
+
     async fn release_input(&self) -> BackendResult<()> {
-        let Some(held) = self.with_state(|s| s.held.take()) else { return Ok(()) };
-        blocking("releasing input", move || win::release(held)).await?.map_err(|e| input_error(&e))
+        let (buttons, held) = self.with_state(|s| (s.buttons.clone(), s.keys.clone()));
+        if buttons.is_empty() && held.is_empty() {
+            return Ok(());
+        }
+        blocking("releasing input", move || {
+            let keys = held.iter().rev().map(|k| win::key(*k, false));
+            keys.chain(buttons.iter().map(|b| win::release(*b))).collect::<io::Result<()>>()
+        })
+        .await?
+        .map_err(|e| input_error(&e))?;
+        self.with_state(|s| {
+            s.buttons.clear();
+            s.keys.clear();
+        });
+        Ok(())
     }
 }
 
-/// Brings the window to the front, checks it is under every pointer point,
-/// and sends the step. Nothing is sent unless every check passes.
+/// Brings the window to the front, checks it is where the pointer acts,
+/// and sends the step. Nothing is sent unless every check passes. While
+/// dragging, the focus is left alone; a release is sent as it is.
 fn send(handle: WindowHandle, step: &Step, deadline: Instant) -> BackendResult<()> {
-    match win::focus(handle) {
-        Ok(true) => {}
-        Ok(false) => {
-            return Err(BackendError::new(BackendErrorKind::Permission, "Windows did not bring the window to the front; nothing was sent"));
+    if !step.is_release() {
+        if !matches!(step, Step::Move { dragging: true, .. }) {
+            match win::focus(handle) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::Permission,
+                        "Windows did not bring the window to the front; nothing was sent",
+                    ));
+                }
+                Err(e) => return Err(not_found(e.to_string())),
+            }
         }
-        Err(e) => return Err(not_found(e.to_string())),
-    }
-    if let Some((x, y)) = step.points().into_iter().find(|&(x, y)| win::root_at(x, y) != Some(handle)) {
-        return Err(not_found(format!("another window covers ({x}, {y}) on screen; nothing was sent")));
+        if let Some((x, y)) = step.point().filter(|&(x, y)| win::root_at(x, y) != Some(handle)) {
+            return Err(not_found(format!("another window covers ({x}, {y}) on screen; nothing was sent")));
+        }
     }
     let sent = match step {
-        Step::Click { at, button, count } => win::click(at.0, at.1, *button, *count),
-        Step::Move { at } => win::move_to(at.0, at.1),
-        Step::Wheel { at, dx, dy } => win::wheel(at.0, at.1, *dx, *dy),
+        Step::Click { at, button, count } => win::click(*at, *button, *count),
+        Step::Move { to, .. } => win::move_to(to.0, to.1),
+        Step::Button { button, down: true } => win::press(*button),
+        Step::Button { button, down: false } => win::release(*button),
+        Step::Wheel { at, dx, dy } => win::wheel(*at, *dx, *dy),
         Step::Type(text) => win::type_text(text, handle, KEY_PACE, deadline),
         Step::Keys(chords) => win::chords(chords, handle, KEY_PACE, deadline),
-        Step::Drag { path, button } => drag(path, *button),
+        Step::Key { key, down } => win::key(*key, *down),
     };
     sent.map_err(|e| input_error(&e))
-}
-
-fn drag(path: &[(i32, i32)], button: win::Button) -> io::Result<()> {
-    let (Some(first), Some(last)) = (path.first(), path.last()) else { return Ok(()) };
-    win::button(first.0, first.1, button, true)?;
-    let moved = path[1..].iter().try_for_each(|p| win::move_to(p.0, p.1)).and_then(|()| win::button(last.0, last.1, button, false));
-    if moved.is_err() {
-        let _ = win::release(button);
-    }
-    moved
 }
 
 #[cfg(test)]

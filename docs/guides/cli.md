@@ -782,12 +782,25 @@ MCP clients are refused computer use (exit code 8, or an MCP tool error) until `
 
 The plugin's `computer-use` messages are:
 - **Sessions:** `start-session` and `end-session`.
-- **Targets:** `list-applications`, `list-windows`, `observe`, `launch-application` and `focus-window`. Launching takes an allowed app ID, never a path or arguments.
+- **Windows:** `list-windows` (every allowed window, the one in front first), `focus-window` (`windowId`) and `observe` (`windowId`, or the allowed window in front). `observe` answers with an `observation`: the picture, its size, the window and an `observationId`.
 - **Opening:** `open` starts an installed application by the name a person would use (`app`, such as `chrome`, `notepad` or, on Windows, a Start menu app such as `Settings`), a web page in the default browser (`url`, `http://` or `https://` only), or a page in a named browser (both). The application it finds, the default browser included, must be allowed; otherwise it is refused with [`TARGET_NOT_ALLOWED`](../reference/errors.md#target_not_allowed), and one that is not installed with [`UNKNOWN_APPLICATION`](../reference/errors.md#unknown_application) (exit code 7). It never takes a path, a command line or another kind of link. The droid uses it for "open Chrome" and "open YouTube in Chrome".
-- **Input:** `click` (left, right or middle, `clickCount` 1–3), `move-pointer`, `drag` (a `path` of 2–64 positions), `scroll` (`deltaX`/`deltaY` in lines, up to 100; positive is right and down), `press-key`, `type-text`, `perform-element-action` (an action the element lists) and `set-element-value`.
-- **Waiting:** `wait` (`durationMs` up to 10000). It fails if the session ends meanwhile. The plugin holds no lock while waiting, but the runtime runs messages to one route one at a time, so other messages to the computer wait until it ends.
+- **Input:** `perform-actions` does a list of up to 50 mouse and keyboard `actions`, in order, in the window of an `observationId`: `MOVE`, `CLICK`, `BUTTON_DOWN`, `BUTTON_UP`, `DRAG`, `SCROLL`, `KEY_PRESS`, `KEY_DOWN`, `KEY_UP`, `TYPE_TEXT` and `WAIT`. See [the actions](../how-it-works/computer-use.md#the-actions).
+- **Stopping:** `stop-actions` ends the list that is running, and `end-session` the whole session. Neither waits behind the list it stops. The person's own mouse or keyboard ends a list too.
 
-Every input message needs the `observationId` of a recent `observe` of the same window, and positions are pixels in that capture; its `target` may be left out. `focus-window` takes `target: {appId}` alone for the application's first window, and `"observe"` as inputs do. `observe` with no `target` captures the allowed window in front, and `list-windows` with no `appId` lists every allowed window, the one in front first. Add `"observe": true` to an input message to get the window back once it stops changing, as `observation` in the result (see [observe, act, observe](../how-it-works/computer-use.md#observe-act-observe)). Input from all sessions on a computer is applied one message at a time, in the order it arrives. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`.
+For example, click into a field, type and press Enter, and get the window back once it stops changing:
+
+```sh
+portos devices control computer computer-use perform-actions --body '{
+  "sessionId": "s1a2b3c", "observationId": "o1", "observeAfter": {},
+  "actions": [
+    {"type": "CLICK", "position": {"x": 320, "y": 48}},
+    {"type": "TYPE_TEXT", "text": "hello"},
+    {"type": "KEY_PRESS", "key": "Enter"}
+  ]
+}'
+```
+
+A mistake in any action refuses the whole list before anything is sent ([`ACTION_INVALID`](../reference/errors.md#action_invalid), exit code 2). Once the list starts, the answer says how far it got: `outcome` is `COMPLETED`, `STOPPED` or `UNKNOWN`, with `completedActions` and a `stopReason` (exit code 0 in each case, so read `outcome`). Positions are pixels in the observed picture. Input from all sessions on a computer is applied one list at a time, in the order it arrives. A backend that cannot do an operation does not list it in `supported-operations`, and refuses it with `UNSUPPORTED_OPERATION`. The messages of earlier development builds (`click`, `drag`, `type-text` and the others) are refused the same way.
 
 ## Plugin signatures
 
@@ -1245,18 +1258,21 @@ root with `--store PATH`. Local files are unencrypted.
 Run `wifedive computer-use --app-id com.apple.TextEdit` with one
 `--app-id` per permitted bundle. Speak newline-delimited JSON-RPC over
 stdin and stdout, keeping the process open. For example, send these lines
-one at a time and substitute the returned session ID.
+one at a time and substitute the returned session and window IDs.
 
 ```jsonl
 {"jsonrpc":"2.0","id":1,"method":"status","params":{}}
 {"jsonrpc":"2.0","id":2,"method":"start-session","params":{}}
 {"jsonrpc":"2.0","id":3,"method":"list-windows","params":{"sessionId":"SESSION"}}
-{"jsonrpc":"2.0","id":4,"method":"focus-window","params":{"sessionId":"SESSION","target":{"appId":"com.apple.TextEdit"}}}
+{"jsonrpc":"2.0","id":4,"method":"focus-window","params":{"sessionId":"SESSION","windowId":"WINDOW"}}
 ```
 
-Send `observe` with that session and the returned target. Use the resulting
-`observationId` and `sessionId` with `click`, `type-text` and other supported
-inputs. Coordinates are capture pixels. Reobserve after a window change.
+Send `observe` with that session and window. Use the resulting
+`observationId` and `sessionId` with `perform-actions`
+([the actions](../how-it-works/computer-use.md#the-actions)). Messages are
+answered in order, except `stop-actions` and `end-session`, which reach a
+list that is still running. Each action takes about a tenth of a second or
+more here. Coordinates are capture pixels. Reobserve after a window change.
 End with `end-session`. This interface uses the computer-use plugin engine
 and targets the front window of an allowed app. macOS must grant screen
 recording and accessibility to the invoking application. Check `status`

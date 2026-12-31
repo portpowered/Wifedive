@@ -19,8 +19,9 @@
 //!   input it must be the window on top at every point. Otherwise nothing is sent and the error
 //!   asks for a fresh observation.
 //!
-//! Not yet: the accessibility tree (AT-SPI), so observations carry no elements and element actions
-//! are not advertised; launching and opening applications.
+//! - The person's own keyboard and mouse are watched through `XInput2` while a session is open.
+//!
+//! Not yet: the accessibility tree (AT-SPI), and opening applications.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -30,11 +31,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_desktop_contract::keys as contract_keys;
-use portos_linux_desktop::{Image, Injector, Observer, Rect, Screen, SessionError, SessionErrorKind, TopWindow, X11Session, keys};
+use portos_linux_desktop::{
+    ActivityMonitor, Image, Injector, Observer, Rect, Screen, SessionError, SessionErrorKind, TopWindow, X11Session, keys,
+};
 
 use crate::OPERATIONS;
 use crate::backend::{
-    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, Button, ComputerBackend, Input, NativeObservation,
+    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, Button, ComputerBackend, Input, NativeObservation, Point,
     ValidatedAction, WindowRef,
 };
 use crate::encode::{fit_image, shrink};
@@ -49,7 +52,7 @@ const KEY_PACE: Duration = Duration::from_millis(5);
 /// The most time a typing or key step may take, inside the runtime's 30 s command timeout.
 const MAX_TYPING: Duration = Duration::from_secs(25);
 /// Operations this backend cannot do yet.
-const NOT_YET: [&str; 4] = ["launch-application", "open", "perform-element-action", "set-element-value"];
+const NOT_YET: [&str; 1] = ["open"];
 
 /// How the last observation of a window maps capture pixels to the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +105,14 @@ struct State {
 pub struct LinuxBackend {
     session: Result<X11Session, SessionError>,
     state: Arc<Mutex<State>>,
+    person: Arc<Mutex<Person>>,
+}
+
+/// The watch on the person's own input, and when it last saw some.
+#[derive(Default)]
+struct Person {
+    monitor: Option<ActivityMonitor>,
+    last: Arc<Mutex<Option<Instant>>>,
 }
 
 fn not_found(message: impl Into<String>) -> BackendError {
@@ -124,7 +135,7 @@ fn x_failed(what: &str) -> impl Fn(io::Error) -> BackendError + '_ {
     move |e| failed(format!("{what}: {e}"))
 }
 
-fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -144,7 +155,7 @@ impl LinuxBackend {
     /// A backend on `session` (a test's own Xvfb), or one that refuses everything with `error`.
     #[must_use]
     pub fn on(session: Result<X11Session, SessionError>) -> Self {
-        Self { session, state: Arc::default() }
+        Self { session, state: Arc::default(), person: Arc::default() }
     }
 
     /// Runs `f` with the open display, off the async thread, within `limit`.
@@ -248,35 +259,29 @@ fn button(b: Button) -> u8 {
 /// What to send, in screen coordinates, worked out before anything is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Step {
-    Click { at: (i32, i32), button: u8, count: u8 },
-    Move { at: (i32, i32) },
-    Drag { path: Vec<(i32, i32)>, button: u8 },
-    Wheel { at: (i32, i32), dx: i32, dy: i32 },
+    Click { at: Option<(i32, i32)>, button: u8, count: u8 },
+    Move { to: (i32, i32), dragging: bool },
+    Button { button: u8, down: bool },
+    Wheel { at: Option<(i32, i32)>, dx: i32, dy: i32 },
     Type(String),
     Keys(Vec<Vec<u32>>),
+    Key { keysym: u32, down: bool },
 }
 
 impl Step {
     fn plan(input: Input, c: Capture) -> BackendResult<Self> {
+        let point = |p: Point| c.to_screen(p.x, p.y);
         Ok(match input {
-            Input::Click { x, y, button: b, count } => Self::Click { at: c.to_screen(x, y), button: button(b), count },
-            Input::MovePointer { x, y } => Self::Move { at: c.to_screen(x, y) },
-            Input::Drag { path, button: b } => Self::Drag { path: path.iter().map(|p| c.to_screen(p.x, p.y)).collect(), button: button(b) },
-            Input::Scroll { x, y, dx, dy } => Self::Wheel { at: c.to_screen(x, y), dx, dy },
+            Input::Click { at, button: b, count } => Self::Click { at: at.map(point), button: button(b), count },
+            Input::MovePointer { to, dragging } => Self::Move { to: point(to), dragging },
+            Input::ButtonDown(b) => Self::Button { button: button(b), down: true },
+            Input::ButtonUp(b) => Self::Button { button: button(b), down: false },
+            Input::Scroll { at, dx, dy } => Self::Wheel { at: at.map(point), dx, dy },
             Input::TypeText(text) => Self::Type(text),
             Input::PressKeys(names) => Self::Keys(names.iter().map(|n| chord_keysyms(n)).collect::<BackendResult<_>>()?),
-            Input::ElementAction { .. } | Input::SetElementValue { .. } => {
-                return Err(BackendError::new(BackendErrorKind::Unsupported, "element actions need AT-SPI, which is not built yet"));
-            }
+            Input::KeyDown(name) => Self::Key { keysym: key_keysym(&name)?, down: true },
+            Input::KeyUp(name) => Self::Key { keysym: key_keysym(&name)?, down: false },
         })
-    }
-
-    fn points(&self) -> Vec<(i32, i32)> {
-        match self {
-            Self::Click { at, .. } | Self::Move { at } | Self::Wheel { at, .. } => vec![*at],
-            Self::Drag { path, .. } => path.clone(),
-            Self::Type(_) | Self::Keys(_) => vec![],
-        }
     }
 
     fn time_limit(&self) -> Duration {
@@ -286,6 +291,14 @@ impl Step {
             _ => 0,
         };
         (CALL_TIMEOUT + KEY_PACE * 4 * u32::try_from(n).unwrap_or(u32::MAX)).min(MAX_TYPING)
+    }
+}
+
+/// One key as an X keysym.
+fn key_keysym(name: &str) -> BackendResult<u32> {
+    match chord_keysyms(name)?.as_slice() {
+        [one] => Ok(*one),
+        _ => Err(BackendError::new(BackendErrorKind::Unsupported, format!("{name:?} is not one key"))),
     }
 }
 
@@ -357,7 +370,7 @@ impl ComputerBackend for LinuxBackend {
             let capture = Capture { epoch: epoch(window.rect, screen, (w, h)), area, scaled: (w, h) };
             s.captures.insert(id.clone(), capture);
             let window = WindowRef { window_id: id, app_id: window.app_id, title: window.title, epoch: capture.epoch };
-            Ok(NativeObservation { window: Some(window), width: w, height: h, image: jpeg, elements: vec![] })
+            Ok(NativeObservation { window: Some(window), width: w, height: h, image: jpeg })
         })
         .await
     }
@@ -366,7 +379,7 @@ impl ComputerBackend for LinuxBackend {
         self.with_display("capturing the display", CALL_TIMEOUT, |d, _| {
             let image = d.screen.grab().map_err(x_failed("capturing the display"))?;
             let (width, height, image) = encode(&image);
-            Ok(NativeObservation { window: None, width, height, image, elements: vec![] })
+            Ok(NativeObservation { window: None, width, height, image })
         })
         .await
     }
@@ -378,9 +391,19 @@ impl ComputerBackend for LinuxBackend {
             _ => CALL_TIMEOUT,
         };
         self.with_display("sending input", limit + CALL_TIMEOUT, move |d, s| {
+            // A release is sent wherever the pointer and the window are.
+            match &action.input {
+                Input::ButtonUp(b) => return d.injector.button(button(*b), false).map_err(|e| failed(e.to_string())),
+                Input::KeyUp(name) => return key(&mut d.injector, key_keysym(name)?, false).map_err(|e| failed(e.to_string())),
+                _ => {}
+            }
             let id = &action.window.window_id;
             let window = current(d, s, id)?;
             let capture = s.captures.get(id).copied().ok_or_else(|| not_found("observe the window first"))?;
+            // Positions are of the picture it was dragged in, wherever the window is by now.
+            if matches!(action.input, Input::MovePointer { dragging: true, .. }) {
+                return send(d, &window, &Step::plan(action.input, capture)?, Instant::now() + CALL_TIMEOUT);
+            }
             let screen = d.observer.screen_size().map_err(x_failed("reading the screen"))?;
             if capture.epoch != action.window.epoch || epoch(window.rect, screen, capture.scaled) != action.window.epoch {
                 return Err(not_found("the window, screen or capture size changed since the observation"));
@@ -389,10 +412,6 @@ impl ComputerBackend for LinuxBackend {
             send(d, &window, &step, Instant::now() + step.time_limit())
         })
         .await
-    }
-
-    async fn launch(&self, _app_id: &str) -> BackendResult<()> {
-        Err(BackendError::new(BackendErrorKind::Unsupported, "launching applications is not built for Linux yet"))
     }
 
     async fn resolve_application(&self, name: &str) -> BackendResult<AppRef> {
@@ -420,6 +439,31 @@ impl ComputerBackend for LinuxBackend {
         .await
     }
 
+    async fn watch_person(&self, watch: bool) {
+        let (session, person) = (self.session.clone(), Arc::clone(&self.person));
+        // Starting talks to the display, and stopping joins the monitor's thread.
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut p = lock(&person);
+            let Ok(session) = session else { return };
+            if !watch {
+                *p = Person::default();
+            } else if p.monitor.is_none() {
+                let last = Arc::clone(&p.last);
+                match ActivityMonitor::start(&session, move |_| *lock(&last) = Some(Instant::now())) {
+                    Ok(m) => p.monitor = Some(m),
+                    Err(e) => eprintln!("computer use: cannot tell when the person uses the keyboard or mouse: {e}"),
+                }
+            }
+        })
+        .await;
+    }
+
+    async fn person_idle(&self) -> Option<u64> {
+        let last = Arc::clone(&lock(&self.person).last);
+        let at = (*lock(&last))?;
+        u64::try_from(at.elapsed().as_millis()).ok()
+    }
+
     async fn release_input(&self) -> BackendResult<()> {
         if self.session.is_err() || lock(&self.state).display.is_none() {
             return Ok(());
@@ -432,49 +476,65 @@ impl ComputerBackend for LinuxBackend {
     }
 }
 
-/// Brings the window to the front, checks it is on top at every pointer point, and sends the
-/// step. Nothing is sent unless every check passes.
+/// Brings the window to the front, checks it is on top where the pointer acts, and sends the
+/// step. Nothing is sent unless every check passes. While dragging, the focus is left alone.
 fn send(d: &mut Display, window: &TopWindow, step: &Step, deadline: Instant) -> BackendResult<()> {
-    match d.observer.focus(window.id) {
-        Ok(true) => {}
-        Ok(false) => return Err(BackendError::new(BackendErrorKind::Permission, "the window did not take the keyboard; nothing was sent")),
-        Err(e) => return Err(not_found(e.to_string())),
+    if !matches!(step, Step::Move { dragging: true, .. }) {
+        match d.observer.focus(window.id) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(BackendError::new(BackendErrorKind::Permission, "the window did not take the keyboard; nothing was sent"));
+            }
+            Err(e) => return Err(not_found(e.to_string())),
+        }
     }
-    for (x, y) in step.points() {
+    let inj = &mut d.injector;
+    let at = match step {
+        Step::Click { at: Some(at), .. } | Step::Wheel { at: Some(at), .. } | Step::Move { to: at, .. } => Some(*at),
+        Step::Click { at: None, .. } | Step::Wheel { at: None, .. } | Step::Button { .. } => {
+            Some(inj.pointer().map_err(x_failed("reading the pointer"))?)
+        }
+        Step::Type(_) | Step::Keys(_) | Step::Key { .. } => None,
+    };
+    if let Some((x, y)) = at {
         let top = d.observer.window_at(x, y).map_err(x_failed("reading the window under the pointer"))?;
         if top.is_none_or(|t| t.id != window.id) {
             return Err(not_found(format!("another window covers ({x}, {y}) on screen; nothing was sent")));
         }
     }
-    let inj = &mut d.injector;
+    let go = |inj: &Injector, at: &Option<(i32, i32)>| at.map_or(Ok(()), |(x, y)| inj.move_to(x, y));
     let sent = match step {
-        Step::Click { at, button, count } => inj
-            .move_to(at.0, at.1)
-            .and_then(|()| (0..*count).try_for_each(|_| inj.button(*button, true).and_then(|()| inj.button(*button, false)))),
-        Step::Move { at } => inj.move_to(at.0, at.1),
-        Step::Wheel { at, dx, dy } => inj.move_to(at.0, at.1).and_then(|()| {
+        Step::Click { at, button, count } => {
+            go(inj, at).and_then(|()| (0..*count).try_for_each(|_| inj.button(*button, true).and_then(|()| inj.button(*button, false))))
+        }
+        Step::Move { to, .. } => inj.move_to(to.0, to.1),
+        Step::Button { button, down } => inj.button(*button, *down),
+        Step::Wheel { at, dx, dy } => go(inj, at).and_then(|()| {
             // Positive dy scrolls down (button 5), positive dx right (button 7); a line a notch.
             inj.wheel(if *dy > 0 { 5 } else { 4 }, dy.unsigned_abs())
                 .and_then(|()| inj.wheel(if *dx > 0 { 7 } else { 6 }, dx.unsigned_abs()))
         }),
-        Step::Drag { path, button } => drag(inj, path, *button),
         Step::Type(text) => type_text(inj, text, deadline),
         Step::Keys(chords) => press_chords(inj, chords, deadline),
+        Step::Key { keysym, down } => key(inj, *keysym, *down),
     };
-    sent.map_err(|e| failed(e.to_string()))
+    sent.map_err(|e| input_error(&e))
 }
 
-fn drag(inj: &mut Injector, path: &[(i32, i32)], button: u8) -> io::Result<()> {
-    let Some(first) = path.first() else { return Ok(()) };
-    let moved = inj
-        .move_to(first.0, first.1)
-        .and_then(|()| inj.button(button, true))
-        .and_then(|()| path.iter().skip(1).try_for_each(|p| inj.move_to(p.0, p.1)))
-        .and_then(|()| inj.button(button, false));
-    if moved.is_err() {
-        inj.release_all();
-    }
-    moved
+/// A key this keyboard lacks sent nothing; anything else may have partly happened.
+fn input_error(e: &io::Error) -> BackendError {
+    let kind = if e.kind() == io::ErrorKind::Unsupported { BackendErrorKind::Unsupported } else { BackendErrorKind::Failed };
+    BackendError::new(kind, e.to_string())
+}
+
+fn no_key(keysym: u32) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, format!("no key on this keyboard gives keysym {keysym:#x}"))
+}
+
+/// Presses or lets go of the key that gives `keysym`.
+fn key(inj: &mut Injector, keysym: u32, down: bool) -> io::Result<()> {
+    let place = inj.place(keysym).ok_or_else(|| no_key(keysym))?;
+    inj.key(place.keycode, down)
 }
 
 fn type_text(inj: &Injector, text: &str, deadline: Instant) -> io::Result<()> {
@@ -506,12 +566,8 @@ fn press_chords(inj: &mut Injector, chords: &[Vec<u32>], deadline: Instant) -> i
         if Instant::now() > deadline {
             return Err(io::Error::other("the keys took too long"));
         }
-        let codes: Vec<u8> = chord
-            .iter()
-            .map(|sym| {
-                inj.place(*sym).map(|p| p.keycode).ok_or_else(|| io::Error::other(format!("no key on this keyboard gives keysym {sym:#x}")))
-            })
-            .collect::<io::Result<_>>()?;
+        let codes: Vec<u8> =
+            chord.iter().map(|sym| inj.place(*sym).map(|p| p.keycode).ok_or_else(|| no_key(*sym))).collect::<io::Result<_>>()?;
         let pressed = codes.iter().try_for_each(|k| {
             std::thread::sleep(KEY_PACE); // the key pace, not a wait for state
             inj.key(*k, true)

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::OPERATIONS;
 use crate::backend::{
-    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, ComputerBackend, Element, Input, NativeObservation, Rect,
+    AppRef, BackendCapabilities, BackendError, BackendErrorKind, BackendResult, ComputerBackend, Input, NativeObservation, Rect,
     ValidatedAction, WindowRef,
 };
 use crate::encode::png_rgb;
@@ -40,6 +40,14 @@ pub struct FakeState {
     pub unsupported: Vec<String>,
     /// How long each input takes to inject, to expose overlapping input.
     pub act_delay_ms: u64,
+    /// Keys and buttons down now.
+    pub held: Vec<String>,
+    /// Whether the plugin is watching the person.
+    pub watched: bool,
+    /// When the person last used the keyboard or mouse.
+    pub person: Option<std::time::Instant>,
+    /// Another program's window covers this area of the fixture window.
+    pub covered: Option<Rect>,
     /// Inputs being injected right now, and the most there ever were.
     pub injecting: u32,
     pub most_injecting: u32,
@@ -63,6 +71,11 @@ impl FakeBackend {
     /// Simulates the window moving: earlier coordinates become stale.
     pub fn move_window(&self) {
         self.with_state(|s| s.epoch += 1);
+    }
+
+    /// Simulates the person using the mouse or keyboard now.
+    pub fn person_acts(&self) {
+        self.with_state(|s| s.person = Some(std::time::Instant::now()));
     }
 
     fn window(app_id: &str, epoch: u64) -> WindowRef {
@@ -131,33 +144,11 @@ impl ComputerBackend for FakeBackend {
             width: W,
             height: H,
             image: png_rgb(W, H, &Self::render(s)),
-            elements: vec![
-                Element {
-                    element_id: format!("e{}-increment", s.epoch),
-                    role: "button".into(),
-                    name: "Increment".into(),
-                    actions: vec!["press".into()],
-                    bounds: BUTTON,
-                },
-                Element {
-                    element_id: format!("e{}-name", s.epoch),
-                    role: "text-field".into(),
-                    name: format!("Name: {}", s.text),
-                    actions: vec!["focus".into(), "set-value".into()],
-                    bounds: FIELD,
-                },
-            ],
         }))
     }
 
     async fn capture_display(&self) -> BackendResult<NativeObservation> {
-        Ok(self.with_state(|s| NativeObservation {
-            window: None,
-            width: W,
-            height: H,
-            image: png_rgb(W, H, &Self::render(s)),
-            elements: vec![],
-        }))
+        Ok(self.with_state(|s| NativeObservation { window: None, width: W, height: H, image: png_rgb(W, H, &Self::render(s)) }))
     }
 
     async fn act(&self, action: ValidatedAction) -> BackendResult<()> {
@@ -171,57 +162,9 @@ impl ComputerBackend for FakeBackend {
         }
         self.with_state(|s| {
             s.injecting -= 1;
-            if action.window.epoch != s.epoch {
-                return Err(BackendError::new(BackendErrorKind::Failed, "window changed before input was applied"));
-            }
-            s.effects.push(format!("{:?}", action.input));
-            match action.input {
-                Input::Click { x, y, count, .. } => {
-                    if BUTTON.contains(x, y) {
-                        s.counter += u32::from(count);
-                        s.focused_field = false;
-                    } else {
-                        s.focused_field = FIELD.contains(x, y);
-                    }
-                }
-                Input::MovePointer { x, y } => s.pointer = Some((x, y)),
-                Input::Drag { path, .. } => s.pointer = path.last().map(|p| (p.x, p.y)),
-                Input::Scroll { x, y, dx, dy } => {
-                    s.pointer = Some((x, y));
-                    s.scrolled = (s.scrolled.0 + i64::from(dx), s.scrolled.1 + i64::from(dy));
-                }
-                Input::SetElementValue { element_id, value } => {
-                    if !element_id.ends_with("-name") {
-                        return Err(BackendError::new(BackendErrorKind::Unsupported, format!("set-value on {element_id}")));
-                    }
-                    s.text = value;
-                }
-                Input::ElementAction { element_id, action } => match (element_id.ends_with("-increment"), action.as_str()) {
-                    (true, "press") => s.counter += 1,
-                    (false, "focus") if element_id.ends_with("-name") => s.focused_field = true,
-                    _ => return Err(BackendError::new(BackendErrorKind::Unsupported, format!("{action} on {element_id}"))),
-                },
-                Input::TypeText(t) => {
-                    if s.focused_field {
-                        s.text.push_str(&t);
-                    }
-                }
-                Input::PressKeys(keys) => {
-                    if s.focused_field && keys.iter().any(|k| k.eq_ignore_ascii_case("backspace")) {
-                        s.text.pop();
-                    }
-                }
-            }
+            apply(s, &action)?;
             Ok(())
         })
-    }
-
-    async fn launch(&self, app_id: &str) -> BackendResult<()> {
-        if app_id != FIXTURE_APP && app_id != OTHER_APP {
-            return Err(not_found("application"));
-        }
-        self.with_state(|s| s.effects.push(format!("Launch({app_id})")));
-        Ok(())
     }
 
     /// Matches the app ID, the app ID without `.exe`, or the name, in any case.
@@ -254,8 +197,76 @@ impl ComputerBackend for FakeBackend {
         Ok(())
     }
 
+    async fn watch_person(&self, watch: bool) {
+        self.with_state(|s| s.watched = watch);
+    }
+
+    async fn person_idle(&self) -> Option<u64> {
+        let last = self.with_state(|s| s.person.filter(|_| s.watched))?;
+        u64::try_from(last.elapsed().as_millis()).ok()
+    }
+
     async fn release_input(&self) -> BackendResult<()> {
-        self.with_state(|s| s.effects.push("release".into()));
+        self.with_state(|s| {
+            s.held.clear();
+            s.effects.push("release".into());
+        });
         Ok(())
+    }
+}
+
+/// Applies one input to the fixture, or refuses it as the native backends do.
+fn apply(s: &mut FakeState, action: &ValidatedAction) -> BackendResult<()> {
+    let release = matches!(action.input, Input::ButtonUp(_) | Input::KeyUp(_));
+    let dragging = matches!(action.input, Input::MovePointer { dragging: true, .. });
+    if !release && !dragging && action.window.epoch != s.epoch {
+        return Err(not_found("the window as it was observed"));
+    }
+    let at = match &action.input {
+        Input::Click { at, .. } | Input::Scroll { at, .. } => at.map(|p| (p.x, p.y)).or(s.pointer),
+        Input::MovePointer { to, .. } => Some((to.x, to.y)),
+        Input::ButtonDown(_) => s.pointer,
+        _ => None,
+    };
+    if let Some((x, y)) = at {
+        if s.covered.is_some_and(|c| c.contains(x, y)) {
+            return Err(BackendError::new(BackendErrorKind::NotFound, format!("another window covers ({x}, {y}); nothing was sent")));
+        }
+        s.pointer = Some((x, y));
+    }
+    s.effects.push(format!("{:?}", action.input));
+    match &action.input {
+        Input::Click { count, .. } => press_at(s, u32::from(*count)),
+        Input::MovePointer { .. } => {}
+        Input::ButtonDown(b) => {
+            s.held.push(format!("{b:?}"));
+            press_at(s, 1);
+        }
+        Input::ButtonUp(b) => s.held.retain(|h| *h != format!("{b:?}")),
+        Input::Scroll { dx, dy, .. } => s.scrolled = (s.scrolled.0 + i64::from(*dx), s.scrolled.1 + i64::from(*dy)),
+        Input::TypeText(t) => {
+            if s.focused_field {
+                s.text.push_str(t);
+            }
+        }
+        Input::PressKeys(keys) => {
+            for _ in keys.iter().filter(|k| s.focused_field && k.eq_ignore_ascii_case("backspace")) {
+                s.text.pop();
+            }
+        }
+        Input::KeyDown(k) => s.held.push(k.clone()),
+        Input::KeyUp(k) => s.held.retain(|h| h != k),
+    }
+    Ok(())
+}
+
+/// The fixture's answer to a press where the pointer is.
+fn press_at(s: &mut FakeState, count: u32) {
+    let Some((x, y)) = s.pointer else { return };
+    if BUTTON.contains(x, y) {
+        s.counter += count;
+        s.focused_field = false;
+    } else {
+        s.focused_field = FIELD.contains(x, y);
     }
 }
