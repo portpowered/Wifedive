@@ -159,7 +159,9 @@ impl DeviceCall {
             if now.saturating_duration_since(sent) > Duration::from_secs(5) {
                 return Err(Error::Timeout);
             }
-        } else if self.device.permit().is_some() {
+        } else if self.device.response_permit(now).is_some() {
+            // Playback on this tick can span a handback. Only request a
+            // clear if its timestamp can authorize the acknowledgement.
             self.transcript_since = None;
             self.handoff.lock().unwrap_or_else(PoisonError::into_inner).restrict(|at| self.device.response_permit(at).is_some());
             send(Input::ClearAudio)?;
@@ -339,5 +341,63 @@ impl DeviceCall {
             _ => json!({"error":"Interrupted. Outcome unknown. Do not repeat the task."}),
         };
         result(id, output, valid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Handback(Mutex<Instant>);
+
+    impl VoiceDevice for Handback {
+        fn permit(&self) -> Option<u64> {
+            Some(1)
+        }
+
+        fn response_permit(&self, started: Instant) -> Option<u64> {
+            (started > *self.0.lock().unwrap()).then_some(1)
+        }
+
+        fn greeting_drained(&self) -> Option<bool> {
+            Some(true)
+        }
+
+        fn clear_audio(&self) {}
+    }
+
+    #[test]
+    fn a_tick_that_started_before_handback_cannot_begin_the_audio_clear() -> Result<(), Error> {
+        let tick = Instant::now();
+        let handback = tick + Duration::from_millis(1);
+        let device = Arc::new(Handback(Mutex::new(handback)));
+        let mut call = DeviceCall::new(device.clone(), None);
+        call.recording_since = Some(tick);
+        let unexpected = |_| panic!("no clear expected");
+        let clear = |input| {
+            assert!(matches!(input, Input::ClearAudio));
+            Ok(())
+        };
+
+        // The speaker was draining when the owner gave control back.
+        assert!(!call.microphone_open(tick, unexpected)?);
+        assert!(!call.microphone_open(handback, unexpected)?);
+        let next = handback + Duration::from_millis(20);
+        assert!(!call.microphone_open(next, clear)?);
+        assert_eq!(call.clearing_since, Some(next));
+        assert!(!call.microphone_open(next, unexpected)?);
+
+        // A second takeover during the clear must still invalidate the reply.
+        *device.0.lock().unwrap() = next;
+        call.cleared();
+        assert!(!call.recording());
+        let fresh = next + Duration::from_millis(20);
+        assert!(!call.microphone_open(fresh, clear)?);
+        call.cleared();
+        assert!(call.microphone_open(fresh, unexpected)?);
+        *device.0.lock().unwrap() = fresh;
+        assert!(!call.recording());
+        assert!(!call.microphone_open(fresh, unexpected)?);
+        Ok(())
     }
 }
