@@ -1286,6 +1286,10 @@ one at a time and substitute the returned session and window IDs.
 {"jsonrpc":"2.0","id":4,"method":"focus-window","params":{"sessionId":"SESSION","windowId":"WINDOW"}}
 ```
 
+On Mac, focus the requested window before sending input. A background window
+can still be observed. If an app has several windows, bring the one you
+want to the top of that app first.
+
 Send `observe` with that session and window. Use the resulting
 `observationId` and `sessionId` with `perform-actions`
 ([the actions](../how-it-works/computer-use.md#the-actions)). Messages are

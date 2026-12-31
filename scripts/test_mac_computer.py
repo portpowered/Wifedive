@@ -29,6 +29,16 @@ let button = NSButton(title: "Verify", target: target, action: #selector(Target.
 button.frame = NSRect(x: 35, y: 40, width: 310, height: 64)
 window.contentView?.addSubview(field)
 window.contentView?.addSubview(button)
+var announced = false
+let activation = NotificationCenter.default.addObserver(
+    forName: NSApplication.didBecomeActiveNotification, object: app, queue: .main
+) { _ in
+    if !announced {
+        announced = true
+        print("active")
+        fflush(stdout)
+    }
+}
 window.makeKeyAndOrderFront(nil)
 window.makeFirstResponder(field)
 app.activate(ignoringOtherApps: true)
@@ -69,7 +79,22 @@ def exercise(rpc, fixture):
     else:
         raise RuntimeError("fixture window not found")
     window = windows[0]["windowId"]
-    rpc("focus-window", sessionId=sid, windowId=window)
+    # Reproduce the avatar retaining focus. The other disposable app is
+    # outside the grant. Observing our target must not authorize input yet.
+    with temporary_window(APP_ID + ".Chat"):
+        listed = rpc("list-windows", sessionId=sid)["windows"]
+        assert listed and all(w["appId"] == APP_ID for w in listed)
+        back = rpc("observe", sessionId=sid, windowId=window)["observation"]
+        rejected = rpc("perform-actions", sessionId=sid, observationId=back["observationId"],
+                       actions=[{"type": "TYPE_TEXT", "text": "blocked"}])
+        assert rejected["outcome"] == "STOPPED" and rejected["completedActions"] == 0, rejected
+        assert rejected["stopReason"] == "STALE_OBSERVATION", rejected
+        rpc("focus-window", sessionId=sid, windowId=window)
+        verify_input(rpc, fixture, sid, window)
+    return sid
+
+
+def verify_input(rpc, fixture, sid, window):
     observed = rpc("observe", sessionId=sid, windowId=window)["observation"]
     assert observed["image"]["byteLength"] > 500
     # Check takeover after both keyboard and pointer input. WAIT keeps the
@@ -84,23 +109,24 @@ def exercise(rpc, fixture):
     if not select.select([fixture.stdout], [], [], 5)[0]:
         raise RuntimeError("the test button did not receive the click")
     assert fixture.stdout.readline().strip() == "click verified"
-    return sid
 
 
 @contextmanager
-def temporary_window():
+def temporary_window(app_id=APP_ID):
     with tempfile.TemporaryDirectory() as temp:
         contents = pathlib.Path(temp, "Fixture.app", "Contents")
         exe = contents / "MacOS" / "Fixture"
         exe.parent.mkdir(parents=True)
         (contents / "Info.plist").write_bytes(plistlib.dumps(dict(
-            CFBundleExecutable="Fixture", CFBundleIdentifier=APP_ID, CFBundlePackageType="APPL")))
+            CFBundleExecutable="Fixture", CFBundleIdentifier=app_id, CFBundlePackageType="APPL")))
         src = pathlib.Path(temp, "main.swift")
         src.write_text(SOURCE)
         subprocess.run(["swiftc", str(src), "-o", str(exe)], check=True)
         subprocess.run(["codesign", "--force", "--sign", "-", str(contents.parent)], check=True)
         with subprocess.Popen([str(exe)], stdout=subprocess.PIPE, text=True) as fixture:
             try:
+                if not select.select([fixture.stdout], [], [], 10)[0] or fixture.stdout.readline().strip() != "active":
+                    raise RuntimeError("the temporary app did not activate")
                 yield fixture
             finally:
                 fixture.terminate()

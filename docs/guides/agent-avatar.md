@@ -183,6 +183,10 @@ not turn on remote control. On Mac use bundle IDs such as `com.apple.TextEdit`.
 On Windows use executable names such as `notepad.exe`. Check the status
 after granting native screen capture and input permissions.
 
+On Mac, the droid brings an approved window forward before sending input.
+If several windows belong to the same app, put the one you want on top
+first. If you take control during a task, the droid should ask before continuing.
+
 If macOS needs permissions, choose **Open Accessibility** or **Open Screen
 Recording** in **Computer access**. Look for Wifedive or the Port OS helper
 in the list. To add the helper manually, choose **Show helper in Finder**
