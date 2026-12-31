@@ -118,6 +118,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
     let setup_commands = SetupCommands::start(bounded, home.clone(), setup_stop, move |from, state| p.send(User::PageState(from, state)))
         .map_err(|e| e.to_string())?;
     Ok(Tray {
+        first_voice: (!first_run::needs_provider(&home)).then_some(portos::FirstVoice::ChatGpt),
         home,
         cli,
         proxy,
@@ -144,7 +145,6 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
         boot: page::starting(Stage::Daemon),
         ready: false,
         show_when_ready: None,
-        setup_unlocked: false,
         setup_commands,
         quitting: None,
         started: Instant::now(),
@@ -155,6 +155,7 @@ fn make_tray(home: Home, cli: Cli, proxy: Proxy, stop: CancellationToken, runtim
 pub(super) fn spawn_startup(
     cli: impl Portos + Send + 'static,
     home: Home,
+    voice: portos::FirstVoice,
     provision: impl FnOnce() -> std::io::Result<Output> + Send + 'static,
     send: impl Fn(User) + Send + 'static,
     mut wait_for_wifedive: impl FnMut() -> bool + Send + 'static,
@@ -165,7 +166,7 @@ pub(super) fn spawn_startup(
             &home,
             env!("CARGO_PKG_VERSION"),
             &mut |stage| send(User::Stage(stage)),
-            |stage| portos::ensure_with_provisioning(&cli, Duration::from_millis(250), stage, provision),
+            |stage| portos::ensure_for_voice(&cli, Duration::from_millis(250), stage, provision, voice),
             |report| send(User::Ready(report)),
             &mut wait_for_wifedive,
         );

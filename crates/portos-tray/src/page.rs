@@ -7,7 +7,7 @@
 //!
 //! - `setup` (the first start, and Setup... in the menu): Port OS starting,
 //!   signing in to Port OS ([`crate::cloud`]), then the agents, Codex,
-//!   the camera and done. Grok setup needs only the key and agent.
+//!   the camera and done. Grok setup accepts an account or API key.
 //! - `agents` (Choose agent... in the menu): Port OS starting if it is,
 //!   then the agents.
 //! - `boot` (Open droid before Port OS is up, or a failed start): Port OS
@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use crate::agents::Agents;
 use crate::first_run;
 use crate::portos::{self, Portos, Problem, Report, Stage};
+use crate::settings::grok;
 use crate::wifedive;
 
 /// How the tray makes one of its windows (the setup window's
@@ -122,9 +123,11 @@ pub enum Command {
     Refresh,
     /// Start Port OS again after it failed.
     Retry,
+    /// Choose the first droid's provider before starting its sign-in.
+    FirstVoice(portos::FirstVoice),
     /// Verify an xAI key and switch to Grok Voice.
-    ActivateGrok(crate::settings::grok::Private),
-    GrokAccount(crate::settings::grok::AccountAction),
+    ActivateGrok(grok::Private, grok::Selection),
+    GrokAccount(grok::AccountAction),
     Camera(bool),
     /// Make this agent the droid, then show the droid.
     Choose(String),
@@ -155,14 +158,19 @@ impl Command {
     #[must_use]
     pub fn parse(body: &str) -> Option<Self> {
         let msg = serde_json::from_str::<Value>(body).ok()?;
-        if let Some(action) = crate::settings::grok::AccountAction::parse(&msg) {
-            return (action != crate::settings::grok::AccountAction::SignOut).then_some(Self::GrokAccount(action));
+        if let Some(action) = grok::AccountAction::parse_setup(&msg) {
+            return Some(Self::GrokAccount(action));
         }
         let text = |key: &str| msg[key].as_str().map(str::to_owned);
         Some(match msg["cmd"].as_str()? {
             "refresh" => Self::Refresh,
             "retry" => Self::Retry,
-            "grok-activate" => Self::ActivateGrok(text("key")?.into()),
+            "first-voice" => Self::FirstVoice(match msg["provider"].as_str()? {
+                "chatgpt" => portos::FirstVoice::ChatGpt,
+                "grok" => portos::FirstVoice::Grok,
+                _ => return None,
+            }),
+            "grok-activate" => Self::ActivateGrok(text("key")?.into(), grok::Selection::setup(&msg)?),
             "camera" => Self::Camera(msg["on"] == true),
             "choose" => Self::Choose(text("agent")?),
             "open-droid" => Self::OpenDroid,
@@ -222,7 +230,9 @@ pub fn state(portos: &dyn Portos, home: &Home, agents: &Agents) -> Value {
     state["grokAccountAvailable"] = json!(portos_voice::grok::profile::client_id().is_some());
     state["grokAccountSet"] = json!(portos_voice::grok::profile::account_set(&home.private_dir()));
     state["grokKeySet"] = json!(portos_runtime::FileSecrets::new(home).is_set(portos::INSTANCE, crate::settings::editable::GROK_KEY));
-    state["grokAuth"] = first_run::droid_config(home).and_then(|mut c| c.remove("grok_auth")).unwrap_or(Value::Null);
+    let mut config = first_run::droid_config(home).unwrap_or_default();
+    state["grokAuth"] = config.remove("grok_auth").unwrap_or(Value::Null);
+    state["grokBackgroundTasks"] = json!(config.get("delegate_provider").is_none_or(|v| v != "off"));
     state
 }
 
@@ -303,6 +313,16 @@ mod tests {
     }
 
     #[test]
+    fn the_first_voice_requires_an_explicit_provider() {
+        for (name, voice) in [("chatgpt", portos::FirstVoice::ChatGpt), ("grok", portos::FirstVoice::Grok)] {
+            let body = json!({"cmd": "first-voice", "provider": name});
+            assert_eq!(Command::parse(&body.to_string()), Some(Command::FirstVoice(voice)));
+        }
+        assert_eq!(Command::parse(r#"{"cmd":"first-voice"}"#), None);
+        assert_eq!(Command::parse(r#"{"cmd":"first-voice","provider":"other"}"#), None);
+    }
+
+    #[test]
     fn page_commands() {
         assert_eq!(Command::parse(r#"{"cmd":"choose","agent":"vita"}"#), Some(Command::Choose("vita".into())));
         assert_eq!(Command::parse(r#"{"cmd":"camera","on":true}"#), Some(Command::Camera(true)));
@@ -331,6 +351,31 @@ mod tests {
         assert_eq!(Command::parse(r#"{"cmd":"choose"}"#), None);
         assert_eq!(Command::parse(r#"{"cmd":"format-disk"}"#), None);
         assert_eq!(Command::parse("not json"), None);
+    }
+
+    #[test]
+    fn grok_setup_can_only_toggle_tasks_and_commit_the_original_request() {
+        use grok::{AccountAction, Selection};
+        for cmd in ["grok-sign-in", "grok-verify-account", "grok-activate"] {
+            let expected = |selection| match cmd {
+                "grok-sign-in" => Command::GrokAccount(AccountAction::SignIn(selection)),
+                "grok-verify-account" => Command::GrokAccount(AccountAction::Verify(selection)),
+                _ => Command::ActivateGrok(String::new().into(), selection),
+            };
+            let mut msg = json!({"cmd":cmd, "key":"", "speech":false, "agentModel":"from-page", "delegate_provider":"chatgpt"});
+            assert_eq!(Command::parse(&msg.to_string()), Some(expected(Selection::SetupVoiceAndTasks)));
+            msg["backgroundTasks"] = json!(true);
+            assert_eq!(Command::parse(&msg.to_string()), Some(expected(Selection::SetupVoiceAndTasks)));
+            msg["backgroundTasks"] = json!(false);
+            assert_eq!(Command::parse(&msg.to_string()), Some(expected(Selection::SetupVoice)));
+            for bad in [json!("false"), json!(0), Value::Null] {
+                msg["backgroundTasks"] = bad;
+                assert!(Command::parse(&msg.to_string()).is_none());
+            }
+        }
+        let commit = r#"{"cmd":"grok-commit","request":42,"backgroundTasks":true,"agentModel":"from-page"}"#;
+        assert_eq!(Command::parse(commit), Some(Command::GrokAccount(AccountAction::Commit(42))));
+        assert_eq!(Command::parse(r#"{"cmd":"grok-sign-out","confirmed":true}"#), None);
     }
 
     #[test]

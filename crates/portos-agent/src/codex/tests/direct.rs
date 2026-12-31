@@ -157,7 +157,7 @@ async fn grok_delegate_answers_live_without_a_codex_turn_or_screen_tool() {
     let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
     brain.set_direct(true, true).await;
     let agent: Respond =
-        Arc::new(|question| Box::pin(async move { Ok(AgentAnswer { text: format!("Answered {question}"), hang_up: false }) }));
+        Arc::new(|question, _| Box::pin(async move { Ok(AgentAnswer { text: format!("Answered {question}"), hang_up: false }) }));
     let answer = brain.call_with_agent("v=0 offer", None, agent).await.unwrap();
     assert_eq!(answer, "v=0 fake-answer");
     let answers = lines(home.path(), "appended.jsonl", 2).await;
@@ -182,7 +182,7 @@ async fn grok_delegate_in_live_cancels_on_hangup() {
     let brain = CodexBrain::start(&fake(), home.path(), tx, None, None, None, true).await.unwrap();
     brain.set_direct(true, false).await;
     let (started, mut started_rx) = mpsc::channel(1);
-    let agent: Respond = Arc::new(move |_| {
+    let agent: Respond = Arc::new(move |_, _| {
         let started = started.clone();
         Box::pin(async move {
             let (tx, rx) = oneshot::channel::<()>();
@@ -209,6 +209,36 @@ async fn mixed_call(home: &Path, agent: Respond) -> (CodexBrain, mpsc::Receiver<
 }
 
 #[tokio::test]
+async fn a_refused_pre_takeover_request_preserves_the_mixed_call_and_the_next_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    std::fs::write(home.join("fake-direct-lines"), "stale request\nfresh request").unwrap();
+    let agent: Respond = Arc::new(|task, _| {
+        Box::pin(async move {
+            if task == "stale request" {
+                return Err(typed(error_codes::CONFLICT, "USER_ACTIVE", "Stopped."));
+            }
+            assert_eq!(task, "fresh request");
+            Ok(AgentAnswer { text: "Fresh answer".into(), hang_up: false })
+        })
+    });
+    let (brain, mut events) = mixed_call(home, agent).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if std::fs::read_to_string(home.join("appended.jsonl")).unwrap_or_default().contains("Fresh answer") {
+                break;
+            }
+            assert!(!matches!(events.try_recv(), Ok(BrainEvent::DirectFailed(_))));
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    brain.end_call().await;
+    brain.stop().await;
+}
+
+#[tokio::test]
 async fn spoken_controls_preempt_a_running_job_and_discard_queued_actions() {
     const FIRST: &str = "Stop the music.";
     const AFTER: &str = "Cancel my appointment.";
@@ -224,7 +254,7 @@ async fn spoken_controls_preempt_a_running_job_and_discard_queued_actions() {
         std::fs::write(&gate, "").unwrap();
         std::fs::write(home.join("fake-direct-lines"), format!("{FIRST}\nqueued action\n{control}\n{AFTER}")).unwrap();
         let (started, mut jobs) = mpsc::unbounded_channel();
-        let agent: Respond = Arc::new(move |task| {
+        let agent: Respond = Arc::new(move |task, _| {
             let started = started.clone();
             Box::pin(async move {
                 let (alive, dropped) = oneshot::channel::<()>();
@@ -276,7 +306,7 @@ async fn a_refused_handoff_interrupt_or_spoken_answer_warns_without_replaying_an
         let refusal = json!({"method": method, "error": {"code": -32600, "message": "private server response"}});
         std::fs::write(home.join("fake-refusal.json"), refusal.to_string()).unwrap();
         let (started, mut jobs) = mpsc::unbounded_channel();
-        let agent: Respond = Arc::new(move |task| {
+        let agent: Respond = Arc::new(move |task, _| {
             started.send(task).unwrap();
             Box::pin(async { Ok(AgentAnswer { text: "Action done".into(), hang_up: false }) })
         });
@@ -313,7 +343,7 @@ async fn a_confirmed_handoff_and_its_transcript_make_one_delegated_request() {
     let words = "<realtime_delegation><input>Act</input></realtime_delegation>\nAct!";
     std::fs::write(home.join("fake-direct-lines"), words).unwrap();
     let (started, mut jobs) = mpsc::unbounded_channel();
-    let agent: Respond = Arc::new(move |task| {
+    let agent: Respond = Arc::new(move |task, _| {
         started.send(task).unwrap();
         Box::pin(async { Ok(AgentAnswer { text: "Done.".into(), hang_up: false }) })
     });

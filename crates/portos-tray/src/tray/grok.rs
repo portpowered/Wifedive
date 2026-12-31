@@ -95,7 +95,7 @@ impl Tray {
         }
     }
 
-    pub(super) fn grok_key(&mut self, setup: Option<u64>, key: Private, access: Option<portos_voice::grok::Access>) {
+    pub(super) fn grok_key(&mut self, setup: Option<u64>, key: Private, selection: grok::Selection) {
         if self.grok_job(setup).is_none() {
             return;
         }
@@ -110,9 +110,9 @@ impl Tray {
         *slot = Some(job);
         let (cli, home, proxy, runtime) = (self.cli.clone(), self.home.clone(), self.proxy.clone(), self.runtime.clone());
         self.runtime.spawn_blocking(move || {
-            let check = grok::verify_key(&home, &key, access);
+            let check = grok::verify_key(&home, &key, selection);
             let Some(result) = runtime.block_on(stop.run_until_cancelled(check)) else { return };
-            if let Some(state) = finish_key(&permit, result, |verified| verified.commit(&cli, setup.is_some())) {
+            if let Some(state) = finish_key(&permit, result, |verified| verified.commit(&home, &cli)) {
                 proxy.send(User::Grok(Update { id, setup, state, approved: None }));
             }
         });
@@ -139,7 +139,7 @@ impl Tray {
                 let writing = Arc::clone(&job.permit);
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
                 self.runtime.spawn_blocking(move || {
-                    let state = approved.commit(&home, setup.map(|_| &cli));
+                    let state = approved.commit(&home, &cli);
                     drop(writing);
                     proxy.send(User::Grok(Update { id, setup, state, approved: None }));
                 });

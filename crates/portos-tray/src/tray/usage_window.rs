@@ -1,5 +1,5 @@
 //! The tray holds the local connection. The webview sees only the droid's
-//! sanitized snapshot, never its private loopback URL or any other frame.
+//! sanitized plan snapshot or the Grok profile's local call counters.
 use super::{
     EventLoopWindowTarget, Home, ORIGIN, Tray, User, Value, WebContext, WebView, WebViewBuilder, Window, first_run, page, windows,
 };
@@ -72,8 +72,14 @@ impl Tray {
         let generation = open.generation;
         let proxy = self.proxy.clone();
         let home = self.home.clone();
+        let cli = self.cli.clone();
         open.stream = Some(self.runtime.spawn(async move {
             let send = |state| proxy.send(User::UsageState(id, generation, state));
+            let profile = home.clone();
+            if let Ok(Some(snapshot)) = tokio::task::spawn_blocking(move || portos_tray::plan_usage::grok_snapshot(&cli, &profile)).await {
+                send(snapshot);
+                return;
+            }
             let _ = listen(&home, &send).await;
             send(Value::Null);
         }));

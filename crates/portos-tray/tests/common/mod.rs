@@ -19,16 +19,10 @@ use portos_tray::settings::grok;
 use serde_json::Value;
 
 /// This synchronous window fixture stays open through verification and commit.
-pub fn grok_key(
-    cli: &portos_tray::portos::Cli,
-    home: &portos_config::Home,
-    key: &grok::Private,
-    access: Option<portos_voice::grok::Access>,
-) -> Value {
-    let setup = access.is_none();
+pub fn grok_key(cli: &portos_tray::portos::Cli, home: &portos_config::Home, key: &grok::Private, selection: grok::Selection) -> Value {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    match runtime.block_on(grok::verify_key(home, key, access)) {
-        Ok(checked) => checked.commit(cli, setup),
+    match runtime.block_on(grok::verify_key(home, key, selection)) {
+        Ok(checked) => checked.commit(home, cli),
         Err(state) => state,
     }
 }

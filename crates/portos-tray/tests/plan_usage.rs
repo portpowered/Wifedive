@@ -76,4 +76,31 @@ fn usage_shows_bars_reset_times_live_limits_and_sign_in() {
         .eval("actions.length=0; document.querySelector('#sign-in').click(); dispatchEvent(new Event('focus')); poll(); actions")
         .unwrap();
     assert_eq!(commands, json!(["sign-in", "load", "load"]));
+
+    // A profile change replaces even a visible ChatGPT sign-in card. Only
+    // voice is metered locally, and an unreadable counter is not zero usage.
+    let grok = json!({"provider":"grok", "voice":true, "grokVoiceUsage":{"connectedMillis":90000,"calls":2}});
+    let body = page.eval(&format!("window.grokUsage={grok}; portosUsage(grokUsage); document.body.innerText")).unwrap();
+    let text = body.as_str().unwrap();
+    for part in ["Grok Voice", "This month (UTC)", "Connected time", "Calls", "local estimate", "xAI"] {
+        assert!(text.contains(part), "missing {part} in {text}");
+    }
+    for part in ["ChatGPT", "Sign in", "Codex", "Credits", "Plan usage"] {
+        assert!(!text.contains(part), "unexpected {part} in {text}");
+    }
+    assert_eq!(
+        page.eval("document.querySelector('#grok-time').textContent").unwrap(),
+        page.eval("(1.5).toLocaleString() + ' min'").unwrap()
+    );
+    assert_eq!(page.eval("document.querySelector('#grok-calls').textContent").unwrap(), page.eval("(2).toLocaleString()").unwrap());
+    assert_eq!(browser::type_scale_problems(&mut page, ""), Vec::<String>::new());
+    let body = page.eval("grokUsage.grokVoiceUsage=null; portosUsage(grokUsage); document.body.innerText").unwrap();
+    let text = body.as_str().unwrap();
+    assert!(text.contains("estimate is unavailable") && !text.contains("Connected time") && !text.contains("Sign in"), "{text}");
+    let body = page.eval("grokUsage.voice=false; portosUsage(grokUsage); document.body.innerText").unwrap();
+    let text = body.as_str().unwrap();
+    assert!(text.contains("Grok tasks") && text.contains("task usage") && !text.contains("unavailable") && !text.contains("Sign in"));
+    let body = page.eval("portosUsage(plan); document.body.innerText").unwrap();
+    let text = body.as_str().unwrap();
+    assert!(text.contains("Plan usage") && !text.contains("Grok"), "{text}");
 }

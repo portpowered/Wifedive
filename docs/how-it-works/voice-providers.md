@@ -27,7 +27,12 @@ own call path.
 3. On `Event::Clear`, discard buffered playback. If playback was interrupted, send
    `Input::Truncate` with the item ID and milliseconds heard for that item. Match every
    tool result to its call ID. Keep device permissions and tool execution in the host.
-4. Drop the session on exit. This cancels the provider task even during connection
+4. On a shared device, mute the microphone and interrupt pending work when someone
+   takes control. Discard queued playback. At handback send `Input::ClearAudio`,
+   then wait for `Event::InputCleared` before accepting speech or releasing queued
+   owner requests. The RTC runner closes the call if this takes over five seconds.
+   Recheck the start time of every action against the last change of control.
+5. Drop the session on exit. This cancels the provider task even during connection
    setup. Let any credential rotation already in progress finish persisting the grant.
    Keep raw frames, transcripts and credentials out of logs.
 
@@ -51,6 +56,12 @@ the wait. Discovery is cancellable. Once a refresh request goes to xAI,
 the worker finishes saving any rotated grant privately. Its normal shutdown
 allows 35 seconds for an in-flight exchange and the atomic save. A forced
 kill or power loss during rotation can still require another sign-in.
+
+When playback ends the avatar releases a pending line over that socket
+with `{"type":"text","id":5}`, using the ID in `call_text`. The worker
+checks the active session, uses the original text and receipt time, and
+acknowledges each item once. Only the direct Realtime connection still
+uses the separate `/v1/call-text` acknowledgement.
 
 An account lookup allows 65 seconds for a concurrent rotation or a refresh.
 Each socket handshake has its own 10-second limit. Only a 401 permits a
@@ -86,6 +97,27 @@ queue, provider acknowledgment and any follow-up tool results. A status update
 or greeting has no such authority. The host rejects stale work before checking
 arguments, then checks device permission again at each action. When one reply
 contains both a stop and a new task, it handles the stop first.
+
+Both hosts use [`Handoff`](../../crates/portos-voice/src/handoff.rs) to quote
+up to 16 recent user lines within 8,000 bytes. Assistant transcripts can
+finish before playback and are excluded. Use the same timestamp for
+`Event::SpeechStarted` and its tool calls, or for a typed `Input::request`
+and its reply. Later turns stay out of an earlier task, and corrections
+replace previous snapshots of that utterance. If no matching words have
+arrived or a later turn could share the response, the agent gets the task
+alone. The excerpt is user input. It
+confers no authority. During a device visit the host rechecks uninterrupted
+control for each line. Cancelling work also discards the pending excerpt.
+
+## Why resumption ends at hangup
+
+A connection failure can resume a call under the same credential with its
+original task and replay protections intact. An idle timeout ends the call.
+A subsequent wake starts fresh. The wake word cannot establish who is
+speaking, and a new agent would have lost any record of an action whose
+outcome was uncertain. Sharing the previous conversation ID at that point
+could disclose private history or cause the agent to repeat an action.
+Each RTC visit also needs its own device authorization and greeting.
 
 ## Credentials and validation
 

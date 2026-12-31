@@ -77,7 +77,10 @@
     callTextSent = t.id;
     try {
       if (c.pcm) {
-        c.channel.send(JSON.stringify({ type: "text", text: t.text }));
+        // The worker resolves and acknowledges this item on the socket.
+        // A delayed page must not give a queued request a new timestamp.
+        c.channel.send(JSON.stringify({ type: "text", id: t.id }));
+        return;
       } else {
         c.channel.send(
           JSON.stringify({

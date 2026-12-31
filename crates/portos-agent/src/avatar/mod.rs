@@ -226,6 +226,10 @@ pub struct CallText {
     /// New for each text, so a page sends each one once.
     pub id: u64,
     pub text: String,
+    /// Time the worker accepted the request. Waiting for playback cannot
+    /// refresh its authorization, and the page cannot set this timestamp.
+    #[serde(skip)]
+    pub requested: std::time::Instant,
 }
 
 /// The avatar process and sequence number of a confirmed Windows shortcut press.

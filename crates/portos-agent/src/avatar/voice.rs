@@ -49,12 +49,34 @@ pub(super) async fn upgrade(mut stream: TcpStream, shared: &Shared, head: http::
     }
 }
 
+impl super::AvatarServer {
+    /// Only the worker owns queued text. Once playback finishes the page
+    /// releases a single item by ID. Resolve and acknowledge it together
+    /// so a racing HTTP acknowledgement cannot discard the original time.
+    pub(crate) fn queued_text(&self, session: String) -> impl FnMut(u64) -> Result<Input, Error> + Send + 'static {
+        let shared = self.shared.clone();
+        let mut last = 0;
+        move |id| {
+            let frame = shared.latest();
+            let line = frame
+                .call_text
+                .as_ref()
+                .filter(|t| frame.session.as_ref() == Some(&session) && id == t.id && id > last)
+                .ok_or(Error::InvalidInput)?;
+            let input = Input::Text { text: line.text.clone(), requested: Some(line.requested) };
+            shared.requests.try_send(AvatarRequest::CallTextSent(id)).map_err(|_| Error::Backpressure)?;
+            last = id;
+            Ok(input)
+        }
+    }
+}
+
 impl Socket {
     pub(crate) async fn send(&mut self, message: Message) -> Result<(), Error> {
         timeout(Duration::from_secs(3), self.0.send(message)).await.map_err(|_| Error::Backpressure)?.map_err(|_| Error::Disconnected)
     }
 
-    pub(crate) async fn read(&mut self) -> Result<Option<Input>, Error> {
+    pub(crate) async fn read(&mut self, queued: &mut impl FnMut(u64) -> Result<Input, Error>) -> Result<Option<Input>, Error> {
         loop {
             match self.0.next().await {
                 Some(Ok(Message::Binary(bytes))) => return Ok(Some(Input::Audio(bytes.to_vec()))),
@@ -62,7 +84,7 @@ impl Socket {
                     let v: Value = serde_json::from_str(&text).map_err(|_| Error::InvalidInput)?;
                     let string = |key: &str| v[key].as_str().map(str::to_owned).ok_or(Error::InvalidInput);
                     return match v["type"].as_str() {
-                        Some("text") => Ok(Some(Input::request(string("text")?))),
+                        Some("text") => queued(v["id"].as_u64().ok_or(Error::InvalidInput)?).map(Some),
                         Some("truncate") => Ok(Some(Input::Truncate {
                             item: string("item")?,
                             played_ms: v["played_ms"].as_u64().ok_or(Error::InvalidInput)?,

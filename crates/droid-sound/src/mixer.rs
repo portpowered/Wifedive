@@ -435,6 +435,12 @@ impl Mixer {
         self.state().voices.clear();
     }
 
+    /// Discard buffered streaming speech. Whole sentences, music and sound
+    /// effects keep playing. Frames already handed to the line cannot be recalled.
+    pub fn interrupt_speech(&self) {
+        self.state().voices.retain(|voice| !voice.streams);
+    }
+
     /// Ends every sound but whole ones and speech, as [`Mixer::stop`] does.
     pub(crate) fn hush(&self) {
         self.state().hush();
@@ -580,6 +586,29 @@ mod tests {
             assert_eq!(mix.frame(start).unwrap(), [0; 960]);
         }
         assert!(mix.frame(start).is_none());
+    }
+
+    #[test]
+    fn interruption_discards_waiting_and_partly_played_speech_only() {
+        let mixer = Mixer::default();
+        let start = Instant::now();
+        let first = start + KEPT_BACK;
+        mixer.state().talk(&[4000; FRAME], start);
+        mixer.interrupt_speech();
+        assert!(mixer.state().frame(first).is_none(), "nothing from the initial buffer was sent");
+
+        let next = first + KEPT_BACK;
+        mixer.state().talk(&[5000; 3 * FRAME], first);
+        assert_eq!(mixer.state().frame(next).unwrap()[FRAME - 1], 5000);
+        for kind in [Kind::Music, Kind::Sound, Kind::Speech, Kind::Sung] {
+            mixer.state().add(Voice::new(kind, vec![100; FRAME], next + PERIOD));
+        }
+        mixer.interrupt_speech();
+        let frame = mixer.state().frame(next + PERIOD).unwrap();
+        // Two voices at full level and two accompanying sounds at 60–80%.
+        assert!(frame.iter().all(|&sample| (320..=360).contains(&sample)));
+        assert!(mixer.state().voices.is_empty());
+        assert_eq!(mixer.state().delivery.cut_off, 0);
     }
 
     #[test]

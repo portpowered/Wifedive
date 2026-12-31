@@ -67,7 +67,7 @@ fn sign_in_to_port_os_opens_the_sign_in_page_and_goes_on_once_linked() {
         boot: json!({}),
         commands: Mutex::new(vec![]),
         files: vec![],
-        state: Some(json!({"boot": {"stage": "droid"}})),
+        state: Some(json!({"boot": {"stage": "droid"}, "standaloneVoice": false})),
         opened: Mutex::new(vec![]),
     });
     let server = Server::start(tray.clone());

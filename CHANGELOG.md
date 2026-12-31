@@ -12,6 +12,9 @@ Each release also calls out every change to permissions, data retention, network
   voice, speed, background agent, instructions and search options. `wifedive grok` opens
   the desktop droid. Its Grok delegate can run a typed task from **Ask Grok** or `--ask`, operate connected
   devices and use explicitly permitted apps without a ChatGPT account.
+- New desktop profiles can choose Grok before signing in to ChatGPT and use a voice-only account.
+  Usage shows the local voice estimate on Grok-only profiles. Grok Voice can pass recent words and
+  corrections to the chosen background agent on the desktop and during an authorized device visit.
 - `portos agent computer-access` and the Computer access panel grant or revoke individual
   applications for local MCP clients. macOS can open named apps and web pages within the grant.
   The panel can take you to missing Mac privacy permissions and show the verified helper in Finder.

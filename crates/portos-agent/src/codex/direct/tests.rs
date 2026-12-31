@@ -26,7 +26,7 @@ async fn restart_retires_all_in_flight_direct_call_state() {
     owner.turn = Some("turn".into());
     owner.turn_fresh = true;
     owner.replaced.clone_from(&owner.turn);
-    owner.pending_line = Some("waiting".into());
+    owner.pending_line = Some(Spoken::new("waiting".into()));
     owner.screen_session = Some("old".into());
     owner.lines.first_time("waiting", Source::HandOff);
     owner.writing.wrote("item", "First. Unfinished");

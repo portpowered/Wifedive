@@ -42,7 +42,6 @@ window.createGrokAuth = ({ send, setup, changed, verified, select }) => {
     $("grok-account-check").textContent = setup ? "Verify and use account" : "Verify account";
     $("grok-open").hidden = $("grok-device").hidden;
     $("grok-stop").hidden = !pending || committing();
-    if (setup) $("grok_auth").disabled = committing();
     $("grok-account-status").textContent = pending ? (
       pending === "grok-sign-out" ? "Signing out…" :
       pending === "grok-commit" ? "Saving verified account…" :

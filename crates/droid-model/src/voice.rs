@@ -14,7 +14,7 @@ use portos_voice::{Error, Event, Input, Provider, Session};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use crate::delegate::{self, Background, Delegate, VoiceTools};
+use crate::delegate::{self, Delegate, DeviceCall, VoiceTools};
 use crate::greeting::{Greeting, Verdict, identifies_assistant};
 use crate::microphone::Microphone;
 use crate::{CallSetup, CallState, EndKind, Ended, Model, ModelCall, ModelError, Stop, Timing};
@@ -90,14 +90,14 @@ impl<P: Provider> Model for VoiceModel<P> {
             return Err(ModelError::Ended);
         }
         let mut tools = vec![end_call()];
-        let background = match (&self.delegate, &setup.voice_device) {
-            (Some(delegate), Some(device)) => {
-                tools.extend(delegate::functions());
-                Some(Background::new(Arc::clone(device), Arc::clone(delegate)))
+        if self.delegate.is_some() {
+            if setup.voice_device.is_none() {
+                return Err(ModelError::Setup("No device for the voice agent".into()));
             }
-            (Some(_), None) => return Err(ModelError::Setup("No device for the voice agent".into())),
-            (None, _) => None,
-        };
+            tools.extend(delegate::functions());
+        }
+        let background = setup.voice_device.as_ref().map(|device| DeviceCall::new(Arc::clone(device), self.delegate.clone()));
+        let handoff = background.as_ref().filter(|_| self.delegate.is_some()).map(|call| Arc::clone(&call.handoff));
         let provider = (self.provider)(std::mem::take(&mut setup.instructions), tools);
         let (opened, opening) = sync_channel(1);
         let (state, latest) = watch::channel(Status::default());
@@ -137,7 +137,7 @@ impl<P: Provider> Model for VoiceModel<P> {
         let thread = std::thread::Builder::new().name("droid-voice".into()).spawn(run).map_err(|e| ModelError::Setup(e.to_string()))?;
         let result = opening.recv().unwrap_or(Err(ModelError::Ended));
         match result.and_then(|input| if stop.is_stopped() { Err(ModelError::Ended) } else { Ok(input) }) {
-            Ok(input) => Ok(Box::new(Call { input, state: latest, stop, thread: Some(thread) })),
+            Ok(input) => Ok(Box::new(Call { input, state: latest, stop, thread: Some(thread), handoff })),
             Err(e) => {
                 let _ = thread.join();
                 Err(e)
@@ -154,6 +154,7 @@ struct Status {
 
 struct Call {
     input: mpsc::Sender<Input>,
+    handoff: Option<Arc<std::sync::Mutex<portos_voice::Handoff>>>,
     state: watch::Receiver<Status>,
     stop: Stop,
     thread: Option<JoinHandle<()>>,
@@ -172,10 +173,17 @@ impl ModelCall for Call {
         if text.trim().is_empty() || text.len() > portos_voice::MAX_TEXT_BYTES {
             return Err(ModelError::Setup("Invalid voice input".into()));
         }
-        self.input.try_send(Input::Text { text: text.into(), requested }).map_err(|e| match e {
-            mpsc::error::TrySendError::Full(_) => ModelError::Unavailable("The call is behind".into()),
-            mpsc::error::TrySendError::Closed(_) => ModelError::Ended,
-        })
+        let slot = self.input.try_reserve().map_err(|e| match e {
+            mpsc::error::TrySendError::Full(()) => ModelError::Unavailable("The call is behind".into()),
+            mpsc::error::TrySendError::Closed(()) => ModelError::Ended,
+        })?;
+        // Record only accepted requests, before their response can arrive.
+        // Disclosure and status lines have no user origin.
+        if let (Some(handoff), Some(at)) = (&self.handoff, requested) {
+            handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).typed(at, text);
+        }
+        slot.send(Input::Text { text: text.into(), requested });
+        Ok(())
     }
 
     fn state(&self) -> CallState {
@@ -199,12 +207,16 @@ impl Drop for Call {
     }
 }
 
+struct Clip {
+    item: Option<String>,
+    samples: usize,
+}
+
 /// Queue short frames, as the provider can produce speech much faster than the device plays it.
 #[derive(Default)]
 struct Playback {
     permit: Option<u64>,
-    item: Option<String>,
-    samples: usize,
+    clips: VecDeque<Clip>,
     queued: VecDeque<i16>,
     previous: Option<i16>,
     through: Option<Instant>,
@@ -220,12 +232,16 @@ impl Playback {
         if self.queued.len() + 3 * pairs.len() > 30 * 48_000 {
             return Err(Error::Backpressure);
         }
-        if self.item != item {
-            self.item = item;
-            self.samples = 0;
+        if let Some(clip) = self.clips.back_mut().filter(|clip| clip.item == item) {
+            clip.samples += 3 * pairs.len();
+        } else {
+            self.retire(Instant::now());
+            if self.clips.len() >= 128 {
+                return Err(Error::Backpressure);
+            }
+            self.clips.push_back(Clip { item, samples: 3 * pairs.len() });
             self.previous = None;
         }
-        self.samples += 3 * pairs.len();
         for &pair in pairs {
             let sample = i16::from_le_bytes(pair);
             let previous = self.previous.replace(sample).unwrap_or(sample);
@@ -234,33 +250,59 @@ impl Playback {
         Ok(())
     }
 
-    /// The server may have finished already. Subtract both our queue and the speaker's lead.
-    fn clear(&mut self, now: Instant) -> Option<Input> {
-        let old = std::mem::take(self);
-        let left = old.through.map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
-        if old.queued.is_empty() && left.is_zero() {
-            return None;
+    fn unheard(&self, now: Instant) -> usize {
+        let left = self.through.map_or(Duration::ZERO, |at| at.saturating_duration_since(now));
+        let speaker_samples = usize::try_from(left.as_millis()).unwrap_or(usize::MAX).saturating_mul(48);
+        self.queued.len().saturating_add(speaker_samples)
+    }
+
+    /// Only the trailing items can still be in the speaker or our queue.
+    fn retire(&mut self, now: Instant) {
+        let mut left = self.unheard(now);
+        let mut keep = 0;
+        for clip in self.clips.iter().rev() {
+            if left == 0 {
+                break;
+            }
+            keep += 1;
+            left = left.saturating_sub(clip.samples);
         }
-        let sent = old.samples.saturating_sub(old.queued.len()) / 48;
-        let played_ms = u64::try_from((sent as u128).saturating_sub(left.as_millis())).unwrap_or_default();
-        Some(Input::Truncate { item: old.item?, played_ms })
+        self.clips.drain(..self.clips.len() - keep);
+    }
+
+    /// Several completed responses can still be playing locally. Truncate
+    /// each unheard tail, including earlier items partly in the speaker.
+    fn clear(&mut self, now: Instant) -> Vec<Input> {
+        let mut left = self.unheard(now);
+        let mut cuts = Vec::new();
+        for clip in std::mem::take(self).clips.into_iter().rev() {
+            if left == 0 {
+                break;
+            }
+            if let Some(item) = clip.item {
+                let played_ms = (clip.samples.saturating_sub(left) / 48) as u64;
+                cuts.push(Input::Truncate { item, played_ms });
+            }
+            left = left.saturating_sub(clip.samples);
+        }
+        cuts
     }
 
     fn interrupt(
         &mut self,
         setup: &CallSetup,
-        background: &mut Option<Background>,
+        background: &mut Option<DeviceCall>,
         state: &watch::Sender<Status>,
         send: impl Fn(Input) -> Result<(), Error>,
     ) -> Result<(), Error> {
         if let Some(device) = &setup.voice_device {
             device.clear_audio();
         }
-        if let Some(cancelled) = background.as_mut().and_then(Background::interrupt) {
+        if let Some(cancelled) = background.as_mut().and_then(DeviceCall::interrupt) {
             send(cancelled)?;
             state.send_modify(|s| s.call.thinking = false);
         }
-        if let Some(cut) = self.clear(Instant::now()) {
+        for cut in self.clear(Instant::now()) {
             send(cut)?;
         }
         Ok(())
@@ -270,13 +312,31 @@ impl Playback {
     fn paused(&mut self, now: Instant, setup: &CallSetup, send: impl Fn(Input) -> Result<(), Error>) -> Result<bool, Error> {
         let Some(device) = &setup.voice_device else { return Ok(false) };
         let permit = device.permit();
-        if (permit.is_none() || self.permit.is_some() && self.permit != permit)
-            && let Some(cut) = self.clear(now)
-        {
-            send(cut)?;
+        if permit.is_none() || self.permit.is_some() && self.permit != permit {
+            for cut in self.clear(now) {
+                send(cut)?;
+            }
         }
         self.permit = permit;
         Ok(permit.is_none())
+    }
+
+    fn tick(
+        &mut self,
+        now: Instant,
+        setup: &mut CallSetup,
+        background: &mut Option<DeviceCall>,
+        send: impl Fn(Input) -> Result<(), Error>,
+    ) -> Result<(bool, bool), Error> {
+        let paused = self.paused(now, setup, send)?;
+        let playing = !self.queued.is_empty();
+        if self.play(now, setup).is_none() {
+            if let Some(agent) = background {
+                let _ = agent.stop();
+            }
+            return Err(Error::Refused);
+        }
+        Ok((paused, playing))
     }
 
     /// None means the speaker rejected a frame. Silence is not evidence
@@ -341,13 +401,17 @@ fn listen(microphone: &mut Microphone, now: Instant, muted: bool, send: impl Fn(
 }
 
 fn hangup(
-    background: &mut Option<Background>,
+    background: &mut Option<DeviceCall>,
     setup: &mut CallSetup,
     state: &watch::Sender<Status>,
     id: String,
     arguments: &Value,
-) -> Input {
+    started: Option<Instant>,
+) -> (Input, Option<Instant>) {
     if let Some(agent) = background {
+        if !agent.may_hang_up(started) {
+            return (Input::ToolResult { id, output: json!({"error":"Expired request. Do not retry."}), respond: false }, None);
+        }
         let _ = agent.stop();
     }
     state.send_modify(|s| {
@@ -357,7 +421,7 @@ fn hangup(
     if let Some(mut tell) = setup.end_call.take() {
         tell(arguments["note"].as_str().unwrap_or_default().trim().chars().take(500).collect());
     }
-    Input::ToolResult { id, output: json!({"ok":true}), respond: false }
+    (Input::ToolResult { id, output: json!({"ok":true}), respond: false }, Some(Instant::now()))
 }
 
 /// The final transcript and every audible frame of the introduction must
@@ -411,8 +475,8 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
                 Event::ToolCall { id, .. } => enqueue(&session.input, Input::ToolResult {
                     id, output: json!({"error":"Wait for the automated assistant greeting to finish."}), respond: false,
                 })?,
-                Event::Clear => return Ok(false),
-                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::SpeechStarted(_) | Event::SpeechStopped => {}
+                Event::Clear | Event::InputCleared => return Ok(false),
+                Event::TranscriptDelta(_) | Event::Transcript { .. } | Event::SpeechStarted { .. } | Event::SpeechStopped => {}
             },
             _ = clock.tick() => {
                 let now = Instant::now();
@@ -451,35 +515,47 @@ async fn disclose(session: &mut Session, setup: &mut CallSetup, timing: &Timing)
     }
 }
 
-async fn talk(
-    provider: impl Provider,
-    mut setup: CallSetup,
-    mut background: Option<Background>,
-    opened: &Opened,
-    state: &watch::Sender<Status>,
-) -> Result<Ended, Error> {
-    let timing = Timing::default();
-    let mut session = Session::start(provider);
-    if !ready(&mut session, &setup.stop, timing.connect).await? {
+async fn begin(session: &mut Session, setup: &mut CallSetup, opened: &Opened, timing: &Timing) -> Result<Option<Ended>, Error> {
+    if !ready(session, &setup.stop, timing.connect).await? {
         let _ = opened.send(Err(ModelError::Ended));
-        return Ok(hung_up());
+        return Ok(Some(hung_up()));
     }
-    if !disclose(&mut session, &mut setup, &timing).await? {
+    if !disclose(session, setup, timing).await? {
         let why = "The automated assistant greeting could not be confirmed on the device speaker";
         let _ = opened.send(Err(if setup.stop.is_stopped() { ModelError::Ended } else { ModelError::Refused(why.into()) }));
-        return Ok(Ended { why: EndKind::Refused, reason: why.into() });
+        return Ok(Some(Ended { why: EndKind::Refused, reason: why.into() }));
     }
-    let mut clock = tokio::time::interval(TICK);
-    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let input = session.input.clone();
-    let send = |message| enqueue(&input, message);
-    if let Some(agent) = &mut background {
+    Ok(None)
+}
+
+fn open_after_disclosure(setup: &mut CallSetup, background: Option<&mut DeviceCall>, opened: &Opened, session: &Session) -> Microphone {
+    if let Some(agent) = background {
         agent.disclosed();
     }
     let mut microphone = Microphone::new(setup.hears.take(), Instant::now());
     // Throw away every sample that arrived before confirmed disclosure.
     microphone.frames(Instant::now(), true, |_| {});
     let _ = opened.send(Ok(session.input.clone()));
+    microphone
+}
+
+async fn talk(
+    provider: impl Provider,
+    mut setup: CallSetup,
+    mut background: Option<DeviceCall>,
+    opened: &Opened,
+    state: &watch::Sender<Status>,
+) -> Result<Ended, Error> {
+    let timing = Timing::default();
+    let mut session = Session::start(provider);
+    if let Some(end) = begin(&mut session, &mut setup, opened, &timing).await? {
+        return Ok(end);
+    }
+    let mut clock = tokio::time::interval(TICK);
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let input = session.input.clone();
+    let send = |message| enqueue(&input, message);
+    let mut microphone = open_after_disclosure(&mut setup, background.as_mut(), opened, &session);
     let mut playback = Playback::default();
     let mut speaking = false;
     let mut goodbye = None;
@@ -489,37 +565,51 @@ async fn talk(
                 Event::Ready => return Err(Error::Protocol),
                 // A visit must not reconnect after the connection is lost.
                 Event::Reconnecting(_) => return Err(Error::Disconnected),
-                Event::Audio { item, pcm } => playback.push(item, &pcm)?,
+                Event::Audio { item, pcm } => {
+                    if background.as_ref().is_none_or(DeviceCall::recording) {
+                        playback.push(item, &pcm)?;
+                    }
+                }
                 Event::Clear => playback.interrupt(&setup, &mut background, state, send)?,
+                Event::InputCleared => {
+                    speaking = false;
+                    background.as_mut().ok_or(Error::Protocol)?.cleared();
+                }
                 Event::SpeechStopped => {
                     speaking = false;
                     state.send_modify(|s| s.call.speech += 1);
                 }
-                Event::SpeechStarted(at) => {
+                Event::SpeechStarted { at, item } => {
                     speaking = true;
-                    if let Some(cancelled) = background.as_mut().and_then(|agent| agent.spoken(at)) {
+                    if let Some(cancelled) = background.as_mut().and_then(|agent| agent.spoken(at, item.as_deref())) {
                         send(cancelled)?;
                         state.send_modify(|s| s.call.thinking = false);
                     }
                     state.send_modify(|s| s.call.speech += 1);
                 }
                 Event::AudioCompleted { .. } | Event::TranscriptDelta(_) => {}
-                Event::Transcript { .. } => state.send_modify(|s| s.call.speech += 1),
+                Event::Transcript { item, assistant, text } => {
+                    if let Some(agent) = &mut background {
+                        agent.transcript(item.as_deref(), assistant, &text);
+                    }
+                    state.send_modify(|s| s.call.speech += 1);
+                }
                 Event::ToolCall { id, name, arguments, started } => {
                     if name == "end_call" {
-                        goodbye = Some(Instant::now());
-                        let _ = send(hangup(&mut background, &mut setup, state, id, &arguments));
+                        let (reply, end) = hangup(&mut background, &mut setup, state, id, &arguments, started);
+                        goodbye = end;
+                        send(reply)?;
                     } else {
-                        let was_busy = background.as_ref().is_some_and(Background::busy);
-                        Background::handle(&mut background, id, &name, &arguments, started, send)?;
+                        let was_busy = background.as_ref().is_some_and(DeviceCall::busy);
+                        DeviceCall::handle(&mut background, id, &name, &arguments, started, send)?;
                         state.send_modify(|s| {
-                            s.call.thinking = background.as_ref().is_some_and(Background::busy);
+                            s.call.thinking = background.as_ref().is_some_and(DeviceCall::busy);
                             s.call.actions += u64::from(!was_busy && s.call.thinking);
                         });
                     }
                 }
             },
-            reply = Background::next(&mut background) => {
+            reply = DeviceCall::next(&mut background) => {
                 state.send_modify(|s| s.call.thinking = false);
                 send(reply)?;
             }
@@ -532,14 +622,7 @@ async fn talk(
                     return Ok(hung_up());
                 }
                 let now = Instant::now();
-                let paused = playback.paused(now, &setup, send)?;
-                let playing = !playback.queued.is_empty();
-                if playback.play(now, &mut setup).is_none() {
-                    if let Some(agent) = &mut background {
-                        let _ = agent.stop();
-                    }
-                    return Err(Error::Refused);
-                }
+                let (paused, playing) = playback.tick(now, &mut setup, &mut background, send)?;
                 if playing || speaking {
                     state.send_modify(|s| s.call.speech += 1);
                 }
@@ -553,7 +636,9 @@ async fn talk(
                 // With motion enabled the visitor must be able to interrupt
                 // even during the agent's own speech. Use the RTC echo canceller.
                 let duplex = setup.voice_device.as_ref().is_some_and(|d| d.duplex());
-                listen(&mut microphone, now, paused || !duplex && quiet.is_some_and(|since| since < timing.echo), send)?;
+                let muted = paused || !duplex && quiet.is_some_and(|since| since < timing.echo);
+                let ready = background.as_mut().map_or(Ok(true), |agent| agent.microphone_open(now, send))?;
+                listen(&mut microphone, now, muted || !ready, send)?;
                 if let Some(device) = &setup.voice_device {
                     device.listening(if input.is_closed() { None } else { microphone.heard });
                 }
@@ -588,6 +673,24 @@ mod tests {
             }
             Some(true)
         }
+    }
+
+    #[test]
+    fn interrupt_truncates_all_pending_items_at_the_actual_playout_position() -> Result<(), Error> {
+        let mut playback = Playback::default();
+        let now = Instant::now();
+        for id in ["played", "partial", "unheard"] {
+            playback.push(Some(id.into()), &vec![0; 3200])?;
+        }
+        // 150 ms have left our queue. The last 30 ms are still in the speaker.
+        playback.queued.drain(..150 * 48);
+        playback.through = Some(now + Duration::from_millis(30));
+        assert_eq!(
+            playback.clear(now),
+            [Input::Truncate { item: "unheard".into(), played_ms: 0 }, Input::Truncate { item: "partial".into(), played_ms: 20 },]
+        );
+        assert_eq!(playback.clear(now), Vec::<Input>::new());
+        Ok(())
     }
 
     #[test]

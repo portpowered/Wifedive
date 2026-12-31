@@ -117,6 +117,8 @@ struct State {
     holds: Vec<Hold>,
     driving: Driving,
     voice: Option<VoiceMotion>,
+    /// Direct voice calls can retract streaming speech on interruption.
+    interruptible_speech: bool,
     /// Stops asked for so far.
     stops: u64,
     /// Entering remote control may or may not have worked: a stop must get through before it is
@@ -158,6 +160,11 @@ impl State {
         if let Some(voice) = &mut self.voice {
             voice.finish(false);
         }
+        if self.interruptible_speech
+            && let Some(open) = &self.open
+        {
+            open.mixer.interrupt_speech();
+        }
     }
 
     fn moving(&mut self) {
@@ -176,12 +183,14 @@ impl State {
 struct Permission {
     generation: u64,
     since: Instant,
+    voice_ready: bool,
 }
 
 impl Permission {
     fn revoke(&mut self) {
         self.generation += 1;
         self.since = Instant::now();
+        self.voice_ready = false;
     }
 }
 
@@ -213,7 +222,7 @@ impl DeviceSlot {
         let open = Open::new(device);
         let robot = Arc::clone(&open.robot);
         Arc::new(DeviceSlot {
-            permission: Mutex::new(Permission { generation: 0, since: Instant::now() }),
+            permission: Mutex::new(Permission { generation: 0, since: Instant::now(), voice_ready: false }),
             bounds: robot.bounds(),
             step_bounds: robot.step_bounds(),
             batch: robot.batch_limits(),
@@ -230,6 +239,7 @@ impl DeviceSlot {
                 holds: Vec::new(),
                 driving: Driving::Off,
                 voice: None,
+                interruptible_speech: false,
                 stops: 0,
                 unsure: false,
                 away: away && !stays(robot.as_ref()),
@@ -295,12 +305,24 @@ impl DeviceSlot {
         drop(before);
     }
 
+    /// Enable interruption for the direct voice call on this slot.
+    pub(super) fn interruptible_speech(&self) {
+        self.state().interruptible_speech = true;
+    }
+
     /// Goes on with speech that is made while it plays ([`Desk::talk`]), and says how long all of it still plays.
+    /// A hold can race a direct call's last frame. Drop it without reporting a speaker failure.
     ///
     /// # Errors
     /// Something silences the device, or its speaker does not take sound as it is made.
     pub fn talk(&self, pcm: &[i16]) -> Result<Duration, RobotError> {
-        self.free_desk()?.talk(pcm)
+        // Keep the slot locked through enqueue so a hold cannot clear the
+        // stream between the permission check and the frame reaching the desk.
+        let state = self.state();
+        if state.interruptible_speech && !state.holds.is_empty() {
+            return Ok(Duration::ZERO);
+        }
+        state.free_desk()?.talk(pcm)
     }
 
     /// The mixer waits for every outgoing frame to be submitted to the RTC
@@ -334,6 +356,15 @@ impl DeviceSlot {
     pub(super) fn response_permit(&self, started: Instant) -> Option<u64> {
         let permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
         (started > permit.since && self.held().is_none()).then_some(permit.generation)
+    }
+
+    pub(super) fn accepting_voice_tasks(&self, since: Option<Instant>) {
+        let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
+        permit.voice_ready = since.is_some_and(|at| at > permit.since) && self.held().is_none();
+    }
+
+    pub(super) fn voice_ready(&self) -> bool {
+        self.permission.lock().unwrap_or_else(PoisonError::into_inner).voice_ready
     }
 
     pub(super) fn cancel_tasks(&self) {
@@ -404,8 +435,9 @@ impl DeviceSlot {
         true
     }
 
-    /// Turns a hold on or off; whether that changed anything. One that comes on ends all music;
-    /// a sentence or a sound that has started plays to its end.
+    /// Turns a hold on or off and reports whether that changed anything.
+    /// A hold interrupts buffered direct voice audio. A silencing hold also
+    /// ends music. Whole sentences and sound effects play to their end.
     pub fn hold(&self, hold: Hold, on: bool) -> bool {
         let mut permit = self.permission.lock().unwrap_or_else(PoisonError::into_inner);
         let mut state = self.state();
@@ -842,7 +874,41 @@ impl Voices for DeviceSlot {
 mod tests {
     use super::*;
     use droid_devices::DeviceDriver as _;
+    use droid_sound::mixer::{FRAME, KEPT_BACK, length};
     use portos_testkit::droid::ScriptedDevice;
+
+    #[test]
+    fn a_direct_visit_drops_buffered_speech_on_holds_and_interruptions() -> Result<(), Box<dyn std::error::Error>> {
+        let device = ScriptedDevice::new();
+        device.stream();
+        let open = device.open()?;
+        let slot = DeviceSlot::new(open.as_ref(), false);
+        let frame = [500; FRAME];
+        let fresh = KEPT_BACK + length(&frame);
+        let queued = vec![4000; 100 * FRAME];
+
+        // Ordinary calls can still speak while pictures are frozen.
+        assert!(slot.hold(Hold::Blind, true));
+        assert_eq!(slot.talk(&frame)?, fresh);
+        assert!(slot.hold(Hold::Blind, false));
+
+        slot.interruptible_speech();
+        for hold in [Hold::TakenOver, Hold::Blind] {
+            slot.talk(&queued)?;
+            assert!(slot.hold(hold, true));
+            assert_eq!(slot.talk(&queued)?, Duration::ZERO, "a racing frame must be discarded");
+            assert!(slot.hold(hold, false));
+            assert_eq!(slot.talk(&frame)?, fresh, "no previous audio queued after handback");
+        }
+        slot.talk(&queued)?;
+        slot.barge_in();
+        assert_eq!(slot.talk(&frame)?, fresh, "the agent was interrupted");
+        slot.talk(&queued)?;
+        slot.cancel_tasks();
+        assert_eq!(slot.talk(&frame)?, fresh, "the audio-only call was interrupted");
+        open.close();
+        Ok(())
+    }
 
     #[test]
     fn the_worker_rechecks_the_observed_frame_before_entry_and_the_actual_move() -> Result<(), Box<dyn std::error::Error>> {

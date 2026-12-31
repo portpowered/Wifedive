@@ -150,14 +150,14 @@ struct Tray {
     settings: Option<SettingsWindow>,
     grok_jobs: grok::Jobs,
     agents: Arc<Agents>,
+    /// Absent only while a new profile is choosing its first provider.
+    first_voice: Option<portos::FirstVoice>,
     /// The page's `boot` state: the start's step, or how it ended.
     boot: Value,
     /// The start has finished (well or not).
     ready: bool,
     /// Show the droid once the start finishes.
     show_when_ready: Option<&'static str>,
-    /// The setup window has all required sign-ins.
-    setup_unlocked: bool,
     /// The setup window's Wifedive changes: one at a time, each answered to its own window.
     setup_commands: SetupCommands,
     /// Quitting: exit at this moment at the latest.
@@ -173,8 +173,6 @@ impl Tray {
         }
     }
 
-    /// Starts the daemon and the droid if needed, on a worker thread; the
-    /// window follows its steps.
     /// **Screen...**: the Droid settings window at its screen section, and `wd_feature` `screen`
     /// for usage statistics.
     fn open_screen(&mut self, target: &EventLoopWindowTarget<User>) {
@@ -183,11 +181,17 @@ impl Tray {
         self.open_settings(target, true);
     }
 
+    /// Creating a default droid can open `ChatGPT` sign-in immediately.
+    /// Wait for the provider choice before starting the worker.
     fn start(&mut self) {
         self.ready = false;
+        let Some(voice) = self.first_voice else {
+            self.set_boot(json!({"boot": {"stage": "provider"}}));
+            return;
+        };
         self.set_boot(page::starting(Stage::Daemon));
         let (cli, proxy, home, stop) = (self.cli.clone(), self.proxy.clone(), self.home.clone(), self.stop.clone());
-        start::spawn_startup(cli, home, self.setup_commands.provisioner(), move |event| proxy.send(event), start::ping_wait(stop));
+        start::spawn_startup(cli, home, voice, self.setup_commands.provisioner(), move |event| proxy.send(event), start::ping_wait(stop));
     }
 
     fn set_boot(&mut self, state: Value) {
@@ -257,11 +261,11 @@ impl Tray {
         }
     }
 
-    /// Closing setup counts as done once any required sign-in is complete.
-    fn close_setup(&mut self) {
+    fn close_setup(&mut self, finished: bool) {
         self.setup_commands.close();
         if let Some(setup) = self.setup.take()
-            && (setup.view == View::Agents || setup.view == View::Setup && self.setup_unlocked)
+            && setup.view == View::Setup
+            && setup.completion.should_mark_done(&self.home, finished)
             && let Err(e) = first_run::mark_done(&self.home)
         {
             log(&self.home, &format!("cannot write the setup marker: {e}"));
@@ -286,10 +290,14 @@ impl Tray {
                 self.page_state(&self.boot);
                 self.refresh_page();
             }
+            Command::FirstVoice(voice) if self.first_voice.is_none() => {
+                self.first_voice = Some(voice);
+                self.start();
+            }
             Command::Retry if self.ready => self.start(),
-            Command::Retry => {}
+            Command::FirstVoice(_) | Command::Retry => {}
             Command::GrokAccount(action) => self.grok_action(Some(from), action),
-            Command::ActivateGrok(key) => self.grok_key(Some(from), key, None),
+            Command::ActivateGrok(key, selection) => self.grok_key(Some(from), key, selection),
             Command::Camera(on) => {
                 let (cli, home, proxy) = (self.cli.clone(), self.home.clone(), self.proxy.clone());
                 std::thread::spawn(move || {
@@ -320,7 +328,7 @@ impl Tray {
                     proxy.send(User::PageState(from, step.state));
                 });
             }
-            Command::Done => self.close_setup(),
+            Command::Done => self.close_setup(true),
             Command::OpenMicrophoneSettings => portos_tray::wifedive::open_microphone_settings(),
             Command::OpenStatistics => open_url(portos_tray::wifedive::STATISTICS_PAGE),
             Command::SetupStep(event) => {
@@ -334,7 +342,9 @@ impl Tray {
     /// Drops replies to a window that closed while its command was under way.
     fn new_page_state(&mut self, from: u64, state: &Value) {
         if self.setup_commands.is_current(from) {
-            self.setup_unlocked |= first_run::can_finish(state);
+            if let Some(setup) = &mut self.setup {
+                setup.completion.update(state);
+            }
             self.page_state(state);
         }
     }
@@ -438,7 +448,7 @@ impl Tray {
                 self.open_droid(target, action);
             }
             if self.setup.as_ref().is_some_and(|s| s.view == View::Boot) {
-                self.close_setup();
+                self.close_setup(false);
             }
             self.refresh_page();
         } else {
@@ -465,6 +475,16 @@ impl Tray {
     fn handle(&mut self, event: Event<'_, User>, target: &EventLoopWindowTarget<User>, flow: &mut ControlFlow) {
         if self.quitting.is_some() && !matches!(event, Event::UserEvent(User::DroidClosed | User::RemoteQuit(_)) | Event::NewEvents(_)) {
             return;
+        }
+        if self.first_voice.is_none() && self.opens_window(&event) {
+            if first_run::needs_provider(&self.home) {
+                self.open_setup(target, View::Setup);
+                return;
+            }
+            // The CLI may have set up a droid while the chooser was open.
+            self.close_setup(false);
+            self.first_voice = Some(portos::FirstVoice::ChatGpt);
+            self.start();
         }
         match event {
             Event::NewEvents(StartCause::Init) => self.init(flow),
@@ -519,6 +539,19 @@ impl Tray {
         }
     }
 
+    fn opens_window(&self, event: &Event<'_, User>) -> bool {
+        match event {
+            Event::UserEvent(User::Launch(request)) => {
+                !matches!(request, instance::Request::SignIn | instance::Request::Ping | instance::Request::Quit)
+            }
+            Event::UserEvent(User::Menu(e)) => e.id != *self.quit.id() && e.id != *self.start_at_sign_in.id(),
+            Event::UserEvent(User::Tray(TrayIconEvent::Click {
+                button: MouseButton::Left, button_state: MouseButtonState::Up, ..
+            })) => true,
+            _ => false,
+        }
+    }
+
     fn close_window(&mut self, window_id: tao::window::WindowId) {
         if self.usage.as_ref().is_some_and(|s| s.window.id() == window_id) {
             self.usage = None;
@@ -529,7 +562,7 @@ impl Tray {
         } else if self.settings.as_ref().is_some_and(|s| s.window.id() == window_id) {
             self.settings = None;
         } else if self.setup.as_ref().is_some_and(|s| s.window.id() == window_id) {
-            self.close_setup();
+            self.close_setup(false);
         }
     }
 }

@@ -279,6 +279,25 @@ impl Events {
 }
 
 #[tokio::test]
+async fn a_page_can_release_only_the_pending_line_once_and_cannot_refresh_it() {
+    use portos_voice::{Error, Input};
+    let (server, mut requests) = plain_server().await;
+    let requested = std::time::Instant::now();
+    let text = "draw".to_owned();
+    let line = CallText { id: 7, text: text.clone(), requested };
+    server.publish(Frame { pcm: true, session: Some("current".into()), call_text: Some(line), ..Frame::default() });
+    let mut stale = server.queued_text("previous".into());
+    let mut current = server.queued_text("current".into());
+    assert!(matches!(stale(7), Err(Error::InvalidInput)));
+    assert!(matches!(current(8), Err(Error::InvalidInput)));
+    assert!(matches!(current(7), Ok(Input::Text {text:sent,requested:Some(at)}) if sent == text && at == requested));
+    assert!(matches!(current(7), Err(Error::InvalidInput)));
+    assert!(matches!(next_request(&mut requests).await, AvatarRequest::CallTextSent(7)));
+    assert!(requests.try_recv().is_err());
+    server.stop();
+}
+
+#[tokio::test]
 async fn events_stream_latest_frame() {
     let (server, _rx) = plain_server().await;
     server.publish(Frame { state: "thinking".into(), ..Frame::default() });

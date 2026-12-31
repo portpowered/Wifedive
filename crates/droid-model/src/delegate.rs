@@ -2,7 +2,7 @@
 //! its HTTP request and its access to the device before the visit can continue.
 
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use portos_voice::grok::agent::{self, Output, Tools};
@@ -18,6 +18,9 @@ pub trait VoiceDevice: Send + Sync {
     fn response_permit(&self, _started: Instant) -> Option<u64> {
         None
     }
+    /// Let the host release queued owner tasks only when the provider
+    /// has accepted audio from the current period of uninterrupted control.
+    fn accepting_tasks(&self, _since: Option<Instant>) {}
     /// Discard buffered playback when the user speaks over it.
     fn clear_audio(&self);
     /// None means the device could not play the greeting.
@@ -87,12 +90,21 @@ struct Job {
     work: Work,
 }
 
-pub(super) struct Background {
+/// Both kinds of direct call share the same control and microphone boundary.
+/// Only calls with a delegate can collect turn context or use device tools.
+pub(super) struct DeviceCall {
     device: Arc<dyn VoiceDevice>,
-    delegate: Delegate,
+    delegate: Option<Delegate>,
     job: Option<Job>,
+    disclosed_at: Option<Instant>,
     accept_after: Option<Instant>,
     latest_speech: Option<Instant>,
+    pub(super) handoff: Arc<Mutex<portos_voice::Handoff>>,
+    transcript_since: Option<Instant>,
+    // A server can detect speech from before a hold after handback. Only
+    // reopen speech after the provider has drained the old audio.
+    recording_since: Option<Instant>,
+    clearing_since: Option<Instant>,
 }
 
 pub(super) fn functions() -> [Value; 2] {
@@ -110,13 +122,57 @@ fn result(id: String, output: Value, respond: bool) -> Input {
     Input::ToolResult { id, output, respond }
 }
 
-impl Background {
-    pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Delegate) -> Self {
-        Self { device, delegate, job: None, accept_after: None, latest_speech: None }
+impl DeviceCall {
+    pub(super) fn new(device: Arc<dyn VoiceDevice>, delegate: Option<Delegate>) -> Self {
+        Self {
+            device,
+            delegate,
+            job: None,
+            disclosed_at: None,
+            accept_after: None,
+            latest_speech: None,
+            handoff: Arc::default(),
+            transcript_since: None,
+            recording_since: None,
+            clearing_since: None,
+        }
     }
 
     pub(super) fn disclosed(&mut self) {
+        self.disclosed_at = Some(Instant::now());
+        self.accept_after = self.disclosed_at;
+        self.recording_since = self.disclosed_at;
+        self.device.accepting_tasks(self.recording_since);
+    }
+
+    pub(super) fn recording(&self) -> bool {
+        self.recording_since.and_then(|at| self.device.response_permit(at)).is_some()
+    }
+
+    /// A pause and handback can both happen between ticks. Check continuous
+    /// control independently of both the playback queue and local muting.
+    pub(super) fn microphone_open(&mut self, now: Instant, send: impl Fn(Input) -> Result<(), Error>) -> Result<bool, Error> {
+        if self.recording() {
+            return Ok(true);
+        }
+        if let Some(sent) = self.clearing_since {
+            if now.saturating_duration_since(sent) > Duration::from_secs(5) {
+                return Err(Error::Timeout);
+            }
+        } else if self.device.permit().is_some() {
+            self.transcript_since = None;
+            self.handoff.lock().unwrap_or_else(PoisonError::into_inner).restrict(|at| self.device.response_permit(at).is_some());
+            send(Input::ClearAudio)?;
+            self.clearing_since = Some(now);
+        }
+        Ok(false)
+    }
+
+    pub(super) fn cleared(&mut self) {
+        // A second loss of control while waiting invalidates this flush too.
+        self.recording_since = self.clearing_since.take();
         self.accept_after = Some(Instant::now());
+        self.device.accepting_tasks(self.recording_since);
     }
 
     pub(super) fn busy(&self) -> bool {
@@ -133,13 +189,44 @@ impl Background {
         Some(result(job.id, json!({"error":"Interrupted. Outcome unknown. Do not repeat the task."}), false))
     }
 
-    pub(super) fn spoken(&mut self, at: Instant) -> Option<Input> {
+    pub(super) fn spoken(&mut self, at: Instant, item: Option<&str>) -> Option<Input> {
         self.latest_speech = Some(at);
-        self.interrupt()
+        self.delegate.as_ref()?;
+        let interrupted = self.interrupt();
+        if !self.recording() {
+            self.accept_after = Some(self.accept_after.map_or(at, |old| old.max(at)));
+            self.transcript_since = None;
+            return interrupted;
+        }
+        // Clear on an external hold, even across an immediate handback.
+        // A playback Clear also revokes action permits, but leaves the
+        // uninterrupted-control cutoff intact. Check the previous turn against it.
+        let mut words = self.handoff.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.transcript_since.is_some() && self.context_permit().is_none() {
+            words.restrict(|origin| self.device.response_permit(origin).is_some());
+        }
+        self.transcript_since = Some(at);
+        if self.context_permit().is_some() {
+            words.speech_started(at, item);
+        }
+        interrupted
+    }
+
+    fn context_permit(&self) -> Option<u64> {
+        self.transcript_since.and_then(|since| self.device.response_permit(since))
+    }
+
+    /// Consent is scoped to the uninterrupted portion of this visit.
+    /// Exclude the automated disclosure, media while held and prior owners.
+    pub(super) fn transcript(&mut self, item: Option<&str>, assistant: bool, text: &str) {
+        if self.context_permit().is_some() {
+            self.handoff.lock().unwrap_or_else(PoisonError::into_inner).transcript(item, assistant, text);
+        }
     }
 
     pub(super) fn interrupt(&mut self) -> Option<Input> {
         if self.busy() {
+            self.handoff.lock().unwrap_or_else(PoisonError::into_inner).clear();
             self.device.stop();
             self.cancel()
         } else {
@@ -149,6 +236,10 @@ impl Background {
 
     pub(super) fn stop(&mut self) -> Option<Input> {
         self.accept_after = Some(Instant::now());
+        self.handoff.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        self.transcript_since = None;
+        self.recording_since = None;
+        self.device.accepting_tasks(None);
         self.device.stop();
         self.cancel()
     }
@@ -162,7 +253,7 @@ impl Background {
         send: impl Fn(Input) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let reply = match (name, background) {
-            ("stop_device", Some(agent)) => {
+            ("stop_device", Some(agent)) if agent.delegate.is_some() => {
                 if let Some(cancelled) = agent.stop() {
                     send(cancelled)?;
                 }
@@ -177,16 +268,32 @@ impl Background {
         send(reply)
     }
 
+    // A response may complete while held or after the device has changed hands.
+    // Check the whole turn, including the time spent waiting for the input clear.
+    fn permitted(&self, started: Option<Instant>) -> Option<(Instant, u64)> {
+        let at = started?;
+        if at <= self.accept_after? || self.latest_speech.is_some_and(|latest| at < latest) || !self.recording() {
+            return None;
+        }
+        self.device.response_permit(at).map(|permit| (at, permit))
+    }
+
+    pub(super) fn may_hang_up(&self, started: Option<Instant>) -> bool {
+        // A service notice has no user timestamp. It may finish the original
+        // visit, but is never evidence of consent after a loss of control.
+        match started {
+            Some(_) => self.permitted(started).is_some(),
+            None => self.recording() && self.disclosed_at.and_then(|at| self.device.response_permit(at)).is_some(),
+        }
+    }
+
     /// No unbounded queue of commands. A new request must be made after a task is done.
     fn start(&mut self, id: String, arguments: &Value, started: Option<Instant>) -> Option<Input> {
         let reject = |reason: &str| json!({"error":reason});
-        // response.done can arrive after cancellation or even after control
-        // has been handed back. Never give such a response a fresh permit.
-        let permit = started
-            .filter(|at| self.accept_after.is_some_and(|cutoff| *at > cutoff))
-            .filter(|at| self.latest_speech.is_none_or(|latest| *at >= latest))
-            .and_then(|at| self.device.response_permit(at));
-        let Some(permit) = permit else {
+        let Some(delegate) = &self.delegate else {
+            return Some(result(id, reject("unknown tool"), true));
+        };
+        let Some((started, permit)) = self.permitted(started) else {
             return Some(result(id, reject("The device is unavailable. Do not retry."), false));
         };
         let task = arguments["task"]
@@ -202,7 +309,12 @@ impl Background {
         let Some(tools) = self.device.tools(permit) else {
             return Some(result(id, reject("No device tools."), true));
         };
-        let work = (self.delegate)(task.to_owned(), tools);
+        let prompt = self
+            .handoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .prompt(task, started, |at| self.device.response_permit(at) == Some(permit));
+        let work = delegate(prompt, tools);
         let work =
             Box::pin(async move { tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err(Error::AgentOutcomeUnknown)) });
         self.job = Some(Job { id, permit, unknown_before: self.device.outcome_unknown(), work });

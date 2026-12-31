@@ -79,8 +79,16 @@ impl droid_model::VoiceDevice for Talkback {
         self.0.permit()
     }
 
+    fn response_permit(&self, started: Instant) -> Option<u64> {
+        self.0.response_permit(started)
+    }
+
+    fn accepting_tasks(&self, since: Option<Instant>) {
+        self.0.accepting_voice_tasks(since);
+    }
+
     fn clear_audio(&self) {
-        self.0.cancel_tasks();
+        self.0.barge_in();
     }
 
     fn greeting_drained(&self) -> Option<bool> {

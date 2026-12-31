@@ -7,6 +7,11 @@
   `observationId`, an `actions` array and `"observeAfter": {}` in the body.
 - `computer-use/stop-actions` takes `{sessionId}` and stops a running list.
 
+On macOS, the chat window may still have focus. Before the first input, use `focus-window` on the
+requested window, then `observe` that window. A background screenshot is fine for reading.
+Only the top window of an app can be focused this way. If focus fails, ask the user to bring the
+requested window forward. Never substitute another window.
+
 Positions are pixels in the latest image. Group steps you are sure of, for example a click
 in a field and its text. Stop the list where you need to look before continuing.
 Use actions like these in the array.
@@ -23,6 +28,7 @@ Use actions like these in the array.
 Check `outcome` and `completedActions`. Verify the returned `observation` image and use its new
 `observationId` for the next input. If the image is absent, observe again.
 If the outcome is `STOPPED` or `UNKNOWN`, the list ended early. Check `stopReason`.
-For `STALE_OBSERVATION`, check the target and observe again. For `USER_ACTIVE` or `STOP_REQUESTED`,
-stop and ask before continuing. Never repeat an action with an unknown outcome.
+For `STALE_OBSERVATION`, check the target and whether the user took over. If the user hasn't
+interrupted, restore focus as needed and observe again. For `USER_ACTIVE`, `STOP_REQUESTED`
+or a user takeover, stop and ask before continuing. Never repeat an action with an unknown outcome.
 Before sending a message, buying, deleting or making another consequential change, ask and wait for confirmation.

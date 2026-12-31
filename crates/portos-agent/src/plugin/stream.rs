@@ -132,7 +132,7 @@ pub(super) fn failure(error: Error) -> RpcError {
         | Error::CredentialChanged
         | Error::PlanRefused
         | Error::Settings => typed(error_codes::UNAVAILABLE, error.reason(), error.to_string()),
-        Error::CallActive => typed(error_codes::CONFLICT, error.reason(), error.to_string()),
+        Error::CallActive | Error::AgentInterrupted => typed(error_codes::CONFLICT, error.reason(), error.to_string()),
         Error::Timeout => typed(error_codes::TIMEOUT, "CALL_TIMEOUT", error.to_string()),
         _ => typed(error_codes::UNAVAILABLE, "CALL_FAILED", error.to_string()),
     }
@@ -151,6 +151,7 @@ impl Actor {
         // A published assistant route cannot grant remote callers access
         // to local devices through the droid's MCP connection.
         let avatar = self.presentation();
+        let mut queued = self.avatar.queued_text(session.clone());
         let mut meter = crate::grok_usage::Meter::new(self.data.clone());
         let mut checking_account = self.settings.grok_auth == "account";
         self.stream_task = Some(AbortOnDrop(tokio::spawn(async move {
@@ -173,8 +174,9 @@ impl Actor {
                             enqueue(&call, result)?;
                             notify(Update::Working(work.active())).await.map_err(|_| Error::Disconnected)?;
                         }
-                        input = socket.read() => {
+                        input = socket.read(&mut queued) => {
                             let Some(input) = input? else { return Ok(()) };
+                            work.input(&input);
                             enqueue(&call, input)?;
                         }
                         output = call.next() => {
@@ -244,8 +246,8 @@ async fn relay(
             socket.send(text(json!({"type":"reconnecting","active":on}))).await?;
             return Ok(Some(Update::Working(working)));
         }
-        Output::AudioCompleted { .. } => return Ok(None),
-        Output::SpeechStarted(_) | Output::SpeechStopped => return Ok(Some(Update::Working(working))),
+        Output::AudioCompleted { .. } | Output::InputCleared => return Ok(None),
+        Output::SpeechStarted { .. } | Output::SpeechStopped => return Ok(Some(Update::Working(working))),
         Output::Audio { item: id, pcm } => {
             if id != *item {
                 socket.send(text(json!({"type":"item","id":id}))).await?;
@@ -265,8 +267,11 @@ async fn relay(
         Output::Transcript { assistant: true, text, .. } => json!({"type":"transcript_done","text":text}),
         Output::Transcript { assistant: false, .. } => return Ok(Some(Update::Activity)),
         Output::ToolCall { id, name, arguments, started } => {
-            if !work.accepting(&name) {
-                enqueue(call, Input::ToolResult { id, output: json!({"ok":false,"error":"The call is ending."}), respond: false })?;
+            if !work.accepting(&name, started) {
+                enqueue(
+                    call,
+                    Input::ToolResult { id, output: json!({"ok":false,"error":"This turn has ended. Do not retry."}), respond: false },
+                )?;
                 return Ok(None);
             }
             if name == "background_agent" {

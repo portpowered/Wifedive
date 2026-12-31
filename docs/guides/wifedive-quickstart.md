@@ -43,9 +43,12 @@ The local development app opens the droid when double-clicked and uses
 `~/.portos-grok` by default. The full desktop package uses your normal
 Port OS profile. Pass `--home PATH` to choose another.
 
-1. Run `wifedive grok`. A new droid starts with Grok Voice and **Same as voice**
-   for background tasks. On an existing profile, select **Grok Voice (xAI)**
-   under **Talk to**. Your previous runtime stays selected until you save.
+1. Run `wifedive grok` or choose **Continue with Grok** in first-time
+   desktop setup. Leave **Use Grok for background tasks** checked for
+   computer controls. Clear it for a voice-only key or account. On an
+   existing profile, select **Grok Voice (xAI)** under **Talk to** and
+   choose your **Background agent** before verifying. Your previous
+   runtime stays selected until you save.
 2. Sign in with **X or Grok** and confirm the code on xAI's site. If the
    build offers only API keys, choose **API key** and verify an xAI key.
    Neither path requires a ChatGPT account. In first-time setup, choose your
@@ -75,7 +78,8 @@ The last command sends a task to xAI and may incur a charge. Omit its text
 to read the task from standard input. The agent can use configured Port OS
 tools. A shared window image or a requested, enabled camera snapshot can
 reach xAI. For a voice-only setup choose **Off** for the background agent.
-See [Grok Voice](agent-avatar.md#grok-voice) for the complete set of controls.
+See [Grok Voice](agent-avatar.md#grok-voice) for all controls and for
+`portos` commands that use the Mac development app's isolated profile.
 
 ## Connect a Ring camera
 

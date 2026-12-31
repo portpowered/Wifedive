@@ -14,6 +14,7 @@ pub mod cloud;
 pub mod first_run;
 pub mod instance;
 pub mod page;
+pub mod plan_usage;
 pub mod portos;
 pub mod settings;
 pub mod setup_commands;

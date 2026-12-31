@@ -26,6 +26,7 @@ impl Error {
             Self::PlanRefused => "GROK_PLAN_REFUSED",
             Self::AgentRefused => "GROK_AGENT_REFUSED",
             Self::AgentOutcomeUnknown => "OUTCOME_UNKNOWN",
+            Self::AgentInterrupted => "USER_ACTIVE",
             Self::Settings => "GROK_VOICE_INVALID",
             _ => "GROK_UNREACHABLE",
         }

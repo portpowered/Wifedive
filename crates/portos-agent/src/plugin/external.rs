@@ -40,12 +40,12 @@ pub(super) fn factory(settings: &Settings, paths: &Paths, ctx: Option<Context>, 
                 Ok::<_, Error>(Mutex::new(agent))
             }
         });
-        Arc::new(move |task| {
+        Arc::new(move |task, requested| {
             let (open, start) = (open.clone(), start.clone());
             Box::pin(async move {
                 let agent = open.get_or_try_init(|| start()).await.map_err(stream::failure)?;
                 let mut agent = agent.lock().await;
-                let text = agent.task(task).await.map_err(stream::failure)?;
+                let text = agent.task_requested(task, requested).await.map_err(stream::failure)?;
                 Ok(AgentAnswer { text, hang_up: agent.take_hangup() })
             })
         })
@@ -79,8 +79,9 @@ impl Actor {
     }
 
     pub(super) fn external_turn(&mut self, agent: Respond, session: String, text: String, done: mpsc::Sender<Done>) {
+        let requested = std::time::Instant::now();
         self.external_job = Some(AbortOnDrop(tokio::spawn(async move {
-            let result = agent(text).await.map(|answer| answer.text);
+            let result = agent(text, requested).await.map(|answer| answer.text);
             let _ = done.send(Done::Turn { session, result }).await;
         })));
     }

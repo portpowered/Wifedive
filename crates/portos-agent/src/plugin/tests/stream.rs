@@ -33,8 +33,8 @@ impl Provider for Local {
         events.send(Output::Ready).await.map_err(|_| Error::Disconnected)?;
         while let Some(input) = inputs.recv().await {
             let event = match input {
-                Input::Text { text, .. } if text == "delegate" => Output::ToolCall {
-                    started: Some(std::time::Instant::now()),
+                Input::Text { text, requested } if text == "delegate" => Output::ToolCall {
+                    started: requested,
                     id: "work-id".into(),
                     name: "background_agent".into(),
                     arguments: json!({"task":"observe a counter"}),
@@ -46,7 +46,7 @@ impl Provider for Local {
                 }
                 Input::Text { text, .. } => Output::Transcript { item: None, assistant: true, text },
                 Input::Audio(pcm) => Output::Audio { item: Some("item".into()), pcm },
-                Input::Truncate { .. } => return Err(Error::InvalidInput),
+                Input::Truncate { .. } | Input::ClearAudio => return Err(Error::InvalidInput),
             };
             events.send(event).await.map_err(|_| Error::Disconnected)?;
         }
@@ -80,7 +80,7 @@ async fn grok_line_keeps_typed_tasks_silent_scoped_and_cancellable() {
             assert!(view.unwrap().camera.is_none());
             let started = started.clone();
             let counter = std::sync::atomic::AtomicUsize::new(0);
-            Arc::new(move |task| {
+            Arc::new(move |task, _| {
                 let started = started.clone();
                 let n = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 Box::pin(async move {
@@ -164,9 +164,10 @@ async fn grok_line_in_a_local_voice_call_targets_that_call_only() {
         let frame = events.next_where(|v| v["call_text"]["text"] == "hello").await;
         assert_eq!(frame["session"], id);
         line_post(&droid, scope, "/v1/say", "busy", 409).await;
-        let text = &frame["call_text"]["text"];
-        socket.send(Ws::Text(json!({"type":"text","text":text}).to_string().into())).await.unwrap();
-        page_post(&droid, "/v1/call-text", frame["call_text"]["id"].to_string().as_bytes()).await;
+        assert!(frame["call_text"].get("requested").is_none());
+        let release = json!({"type":"text","id":frame["call_text"]["id"],"text":"wrong","requested":0});
+        socket.send(Ws::Text(release.to_string().into())).await.unwrap();
+        events.next_where(|v| v["call_text"].is_null()).await;
         let reply: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(reply, json!({"type":"transcript_done","text":"hello"}));
         line_post(&droid, scope, "/v1/stop", "", 204).await;
@@ -216,14 +217,18 @@ async fn streamed_voice_uses_one_socket_and_stops_with_its_session() {
         settings.voice = Voice::Grok;
         let go = Arc::new(tokio::sync::Notify::new());
         let permit = go.clone();
+        let (arrived, mut received) = mpsc::unbounded_channel();
         let open: super::super::stream::Factory = Arc::new(move |avatar| {
             let permit = permit.clone();
+            let arrived = arrived.clone();
             Box::pin(async move {
                 assert!(avatar.is_some());
-                let agent = super::super::stream::delegation::Agent::synthetic(Arc::new(move |task| {
+                let agent = super::super::stream::delegation::Agent::synthetic(Arc::new(move |task, at| {
+                    arrived.send(at).unwrap();
                     let permit = permit.clone();
                     Box::pin(async move {
-                        assert_eq!(task, "observe a counter");
+                        assert!(task.contains(r#""speaker":"user","text":"delegate""#));
+                        assert!(task.ends_with("\nCurrent task\nobserve a counter"));
                         permit.notified().await;
                         Ok("one".to_owned())
                     })
@@ -255,7 +260,14 @@ async fn streamed_voice_uses_one_socket_and_stops_with_its_session() {
             .unwrap();
         let status = page_post(&droid, "/v1/surface/action", br#"{"surfaceId":"other","componentId":"root"}"#).await;
         assert!(status.starts_with("HTTP/1.1 409"), "{status}");
-        socket.send(Ws::Text(r#"{"type":"text","text":"delegate"}"#.into())).await.unwrap();
+        let mut frames = Events::open(droid.url().unwrap()).await;
+        h.start_session(Some("delegate".into()), Origin::User).await.unwrap();
+        let first = frames.next_where(|v| v["call_text"]["text"] == "delegate").await;
+        let queued_by = std::time::Instant::now();
+        let release = |frame: &Value| Ws::Text(json!({"type":"text","id":frame["call_text"]["id"]}).to_string().into());
+        socket.send(release(&first)).await.unwrap();
+        assert!(received.recv().await.unwrap() <= queued_by);
+        frames.next_where(|v| v["call_text"].is_null()).await;
         // Pending background work must not block audio or barge-in.
         socket.send(Ws::Binary(vec![0, 1, 2, 3].into())).await.unwrap();
         assert_eq!(socket.next().await.unwrap().unwrap().to_text().unwrap(), r#"{"id":"item","type":"item"}"#);
@@ -263,7 +275,9 @@ async fn streamed_voice_uses_one_socket_and_stops_with_its_session() {
         go.notify_one();
         let reply: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(reply, json!({"type":"transcript_done","text":"one"}));
-        socket.send(Ws::Text(r#"{"type":"text","text":"hey"}"#.into())).await.unwrap();
+        h.start_session(Some("hey".into()), Origin::User).await.unwrap();
+        let second = frames.next_where(|v| v["call_text"]["text"] == "hey").await;
+        socket.send(release(&second)).await.unwrap();
         let reply: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
         assert_eq!(reply, json!({"type":"transcript_done","text":"hey"}));
         h.end_session(&id).await.unwrap();
@@ -283,7 +297,7 @@ async fn grok_delegate_text_session_scopes_tools_and_reuses_the_same_conversatio
     let make: super::super::external::Factory = Arc::new(|presentation| {
         let local = presentation.is_some();
         let counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        Arc::new(move |task| {
+        Arc::new(move |task, _| {
             let number = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             Box::pin(async move { Ok(crate::codex::AgentAnswer { text: format!("{task} {number} local={local}"), hang_up: false }) })
         })
@@ -393,7 +407,7 @@ async fn grok_delegate_hangup_seals_actions_and_a_loss_during_work_is_unknown() 
                 Box::pin(async move {
                     let started = Arc::new(tokio::sync::Notify::new());
                     let signal = started.clone();
-                    let agent = super::super::stream::delegation::Agent::synthetic(Arc::new(move |_| {
+                    let agent = super::super::stream::delegation::Agent::synthetic(Arc::new(move |_, _| {
                         assert!(!end, "a second tool after hangup must not reach the agent");
                         let signal = signal.clone();
                         Box::pin(async move {
@@ -431,7 +445,7 @@ async fn grok_delegate_mic_failure_closes_a_pending_mixed_call() {
     std::fs::create_dir_all(&paths.codex_home).unwrap();
     std::fs::write(paths.codex_home.join("auth.json"), "{}").unwrap();
     let settings = Settings::from_config(&json!({"avatar":"none","wake_engine":"off","voice":"live","delegate_provider":"grok"})).unwrap();
-    let make: super::super::external::Factory = Arc::new(|_| Arc::new(|_| Box::pin(std::future::pending())));
+    let make: super::super::external::Factory = Arc::new(|_| Arc::new(|_, _| Box::pin(std::future::pending())));
     let droid = Droid::launch(settings, paths, None, Deadlines::default(), None, Some(make)).await.unwrap();
     until(&droid, "ready", |s| s.state == "idle").await;
     let h = droid.handle();

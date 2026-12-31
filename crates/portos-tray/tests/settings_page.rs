@@ -77,7 +77,9 @@ impl Tray {
         self.commands.lock().unwrap().push(command.clone());
         match command {
             SettingsCommand::Load => settings::load(&self.cli, &self.home, &self.agents),
-            SettingsCommand::GrokKey(key, access) => common::grok_key(&self.cli, &self.home, &key, Some(access)),
+            SettingsCommand::GrokKey(key, access) => {
+                common::grok_key(&self.cli, &self.home, &key, settings::grok::Selection::Settings(access))
+            }
             SettingsCommand::Save(changes) => settings::save(&self.cli, &self.home, &self.agents, &changes),
             _ => json!({}),
         }

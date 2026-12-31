@@ -297,29 +297,51 @@ mod audio_only {
 
     use super::*;
 
-    /// A service in memory. Its channels are the real session's for the duration of the call.
-    struct Fake(mpsc::Sender<(Receiver<Input>, Sender<Event>)>);
+    #[derive(Clone, Copy)]
+    enum Feed {
+        All,
+        Commands,
+    }
+
+    /// A service in memory. Most tests inspect the real session channels directly.
+    struct Fake(mpsc::Sender<(Receiver<Input>, Sender<Event>)>, Feed);
     impl Provider for Fake {
-        async fn run(self, input: Receiver<Input>, events: Sender<Event>) -> Result<(), Error> {
-            self.0.send((input, events)).unwrap();
-            std::future::pending().await
+        async fn run(self, mut input: Receiver<Input>, events: Sender<Event>) -> Result<(), Error> {
+            if matches!(self.1, Feed::All) {
+                self.0.send((input, events)).unwrap();
+                return std::future::pending().await;
+            }
+            // During handback the test waits for device playback and the control plane.
+            // Keep consuming 20 ms microphone frames then, just as the provider does.
+            let (commands, reader) = tokio::sync::mpsc::channel(16);
+            self.0.send((reader, events)).unwrap();
+            while let Some(item) = input.recv().await {
+                if !matches!(item, Input::Audio(_)) && commands.send(item).await.is_err() {
+                    break;
+                }
+            }
+            Ok(())
         }
     }
 
     fn direct() -> (Rig, Receiver<Input>, Sender<Event>) {
-        direct_with(false, |rig| {
+        streaming(Feed::All)
+    }
+
+    fn streaming(feed: Feed) -> (Rig, Receiver<Input>, Sender<Event>) {
+        direct_with(false, feed, |rig| {
             rig.device.drives(false);
             rig.device.stream();
         })
     }
 
-    fn direct_with(allow_talkback: bool, prepare: impl FnOnce(&Rig)) -> (Rig, Receiver<Input>, Sender<Event>) {
+    fn direct_with(allow_talkback: bool, feed: Feed, prepare: impl FnOnce(&Rig)) -> (Rig, Receiver<Input>, Sender<Event>) {
         let (give, take) = mpsc::channel();
         let model = VoiceModel::new(GROK_VOICE, move |instructions: String, tools: Vec<Value>| {
             assert!(instructions.contains("Be kind to the cat.") && instructions.contains("audio-only"));
             assert_eq!(tools.len(), 1);
             assert_eq!(tools[0]["name"], "end_call");
-            Fake(give.clone())
+            Fake(give.clone(), feed)
         });
         let plan = Plan { voice_model: Some(Arc::new(model)), speaks: false, allow_talkback, ..plan() };
         let rig = Rig::start(&plan, |rig| {
@@ -363,7 +385,7 @@ mod audio_only {
         let mic = next(&mut inputs, |i| matches!(i, Input::Audio(pcm) if pcm.iter().any(|b| *b != 0)));
         assert!(matches!(mic, Input::Audio(pcm) if pcm.len() == 640 && pcm.ends_with(&6000i16.to_le_bytes())));
         let say = |e| events.blocking_send(e).unwrap();
-        say(Event::SpeechStarted(std::time::Instant::now()));
+        say(Event::SpeechStarted { at: std::time::Instant::now(), item: None });
         say(Event::SpeechStopped);
         say(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() });
         say(Event::Audio { item: None, pcm: 4500i16.to_le_bytes().repeat(3200) });
@@ -380,6 +402,57 @@ mod audio_only {
         for private in ["automated", "greet the visitor", "Said hello", "Be kind to the cat"] {
             assert!(!kept.contains(private), "{private} in {kept}");
         }
+    }
+
+    #[test]
+    fn an_audio_only_handback_drops_old_speech_before_releasing_new_owner_text() {
+        let (mut rig, mut inputs, events) = streaming(Feed::Commands);
+        greet(&rig, &events);
+        next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains("greet the visitor")));
+        let old = Instant::now();
+        let stale_end = |input: &mut Receiver<Input>, started| {
+            events
+                .blocking_send(Event::ToolCall {
+                    started,
+                    id: "delayed".into(),
+                    name: "end_call".into(),
+                    arguments: json!({"note":"Expired visit"}),
+                })
+                .unwrap();
+            let reply = next(input, |i| matches!(i, Input::ToolResult { .. }));
+            assert!(matches!(reply, Input::ToolResult {id, output, respond:false} if id == "delayed" && output["error"].is_string()));
+        };
+        rig.port_os.want(DesiredState::Paused);
+        rig.pass(3 * SECOND);
+        assert_eq!(rig.port_os.status(), Some(RunStatus::Paused));
+        stale_end(&mut inputs, Some(old));
+        stale_end(&mut inputs, None);
+        rig.port_os.ask("new", "Read this label aloud");
+        rig.port_os.want(DesiredState::Running);
+        rig.pass(3 * SECOND);
+        rig.ready();
+        let pending = next(&mut inputs, |i| matches!(i, Input::ClearAudio | Input::Text { requested: Some(_), .. }));
+        assert_eq!(pending, Input::ClearAudio);
+        stale_end(&mut inputs, Some(Instant::now()));
+        events.blocking_send(Event::Audio { item: Some("old".into()), pcm: 6500i16.to_le_bytes().repeat(3200) }).unwrap();
+        let now = Instant::now();
+        events.blocking_send(Event::InputCleared).unwrap();
+        loop {
+            assert!(now.elapsed() < 5 * SECOND && !rig.over(), "waiting for the new owner task");
+            rig.step(Duration::from_millis(100));
+            if let Ok(Input::Text { requested: Some(at), text }) = inputs.try_recv() {
+                assert!(at > now && text.contains("Read this label aloud"));
+                break;
+            }
+        }
+        stale_end(&mut inputs, Some(old));
+        stale_end(&mut inputs, None);
+        events.blocking_send(Event::Audio { item: Some("new".into()), pcm: 2500i16.to_le_bytes().repeat(3200) }).unwrap();
+        until("fresh speech", || loudest(&rig) > 1400);
+        rig.port_os.want(DesiredState::Ended);
+        rig.ends(ExitReason::UserStopped);
+        assert!(loudest(&rig) < 4000);
+        assert_eq!(rig.moves(), 0);
     }
 
     #[test]
@@ -409,7 +482,7 @@ mod audio_only {
     #[test]
     fn an_audio_only_visit_cannot_fall_back_to_a_second_camera_preview() {
         for enabled in [false, true] {
-            let (mut rig, mut inputs, events) = direct_with(enabled, |_| {});
+            let (mut rig, mut inputs, events) = direct_with(enabled, Feed::All, |_| {});
             events.blocking_send(Event::Ready).unwrap();
             next(&mut inputs, |i| matches!(i, Input::Text {text:t,..} if t.contains(GREETING)));
             events.blocking_send(Event::Transcript { item: Some("intro".into()), assistant: true, text: GREETING.into() }).unwrap();

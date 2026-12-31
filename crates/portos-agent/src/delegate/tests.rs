@@ -194,8 +194,14 @@ async fn a_broken_neighbor_does_not_prevent_stopping_grok_input() {
     interrupt_list(Interrupt::InvalidSnapshot).await;
 }
 
+#[tokio::test]
+async fn stopping_an_action_requires_a_later_user_request_to_resume_grok_control() {
+    interrupt_list(Interrupt::Stop).await;
+}
+
 enum Interrupt {
     Cancel,
+    Stop,
     Revoke,
     InvalidSnapshot,
 }
@@ -225,16 +231,16 @@ async fn prepare_actions(client: &mut mcp::Client) -> (Value, Output, Value) {
     (id.clone(), seen, actions)
 }
 
-async fn interrupt_list(interrupt: Interrupt) {
-    use std::time::Duration;
-    let th = desktop(true);
-    let executable = workspace_bin("portos");
-    let home = th.home.root();
-    let mut daemon = start_daemon(&executable, home);
-    let read = async |args: &[&str]| {
-        let out = tokio::process::Command::new(&executable)
+struct DesktopCli<'a> {
+    executable: &'a Path,
+    home: &'a Path,
+}
+
+impl DesktopCli<'_> {
+    async fn read(&self, args: &[&str]) -> Value {
+        let out = tokio::process::Command::new(self.executable)
             .arg("--home")
-            .arg(home)
+            .arg(self.home)
             .args(["--no-ephemeral", "--json"])
             .args(args)
             .kill_on_drop(true)
@@ -242,21 +248,11 @@ async fn interrupt_list(interrupt: Interrupt) {
             .await
             .unwrap();
         serde_json::from_slice::<Value>(&out.stdout).unwrap_or_default()
-    };
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while read(&["status"]).await["instances"]["ready"] != 1 {
-            assert!(daemon.0.try_wait().unwrap().is_none());
-        }
-    })
-    .await
-    .unwrap();
+    }
 
-    let mut client = mcp::Client::start(&executable, home, true).await.unwrap();
-    let (session, seen, actions) = prepare_actions(&mut client).await;
-    let id = &session;
-    let wait_for = async |action: &str, status: &str| {
+    async fn wait_for(&self, action: &str, status: &str) {
         loop {
-            let journal = read(&["devices", "commands"]).await;
+            let journal = self.read(&["devices", "commands"]).await;
             if journal["messages"]
                 .as_array()
                 .unwrap()
@@ -266,18 +262,58 @@ async fn interrupt_list(interrupt: Interrupt) {
                 return;
             }
         }
-    };
-    if matches!(interrupt, Interrupt::Cancel) {
+    }
+}
+
+async fn interrupt_list(interrupt: Interrupt) {
+    use std::time::Duration;
+    let th = desktop(true);
+    let executable = workspace_bin("portos");
+    let home = th.home.root();
+    let mut daemon = start_daemon(&executable, home);
+    let cli = DesktopCli { executable: &executable, home };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while cli.read(&["status"]).await["instances"]["ready"] != 1 {
+            assert!(daemon.0.try_wait().unwrap().is_none());
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut client = mcp::Client::start(&executable, home, true).await.unwrap();
+    let (session, seen, actions) = prepare_actions(&mut client).await;
+    let id = &session;
+    if matches!(interrupt, Interrupt::Stop) {
+        let request = Instant::now();
+        assert!(client.begin_task(request));
+        let stop = async {
+            cli.wait_for("perform-actions", "running").await;
+            let body = json!({"sessionId":id}).to_string();
+            let reply = cli.read(&["devices", "control", "computer/computer", "computer-use", "stop-actions", "--body", &body]).await;
+            assert!(reply["response"]["body"].is_object(), "{reply}");
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client.call("control", actions), stop) })
+            .await
+            .expect("stop-actions must interrupt the list before the final click");
+        assert_eq!(body(&result)["stopReason"], "STOP_REQUESTED", "{}", result.text);
+        assert!(!client.uncertain());
+        let observe = control("observe", json!({"sessionId":id,"windowId":"win-1"}));
+        assert!(!client.begin_task(request));
+        assert!(client.call("control", observe.clone()).await.text.contains("interrupted"));
+        assert!(client.begin_task(Instant::now()));
+        let after = client.call("control", observe).await;
+        assert_eq!(seen.images, after.images);
+    } else if matches!(interrupt, Interrupt::Cancel) {
         tokio::select! {
             result = client.call("control",actions.clone()) => unreachable!("the list ended before cancellation: {}",result.text),
-            () = wait_for("perform-actions","running") => {},
+            () = cli.wait_for("perform-actions","running") => {},
             () = tokio::time::sleep(Duration::from_secs(6)) => unreachable!("the list did not start")
         };
         assert!(client.uncertain());
         assert!(client.call("control", actions).await.text.contains("OUTCOME_UNKNOWN"));
         // end-session only returns when the worker has released the held keys.
         // Its deadline here is shorter than the WAIT preceding the click.
-        tokio::time::timeout(Duration::from_secs(5), wait_for("end-session", "completed")).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), cli.wait_for("end-session", "completed")).await.unwrap();
         let mut observer = mcp::Client::start(&executable, home, true).await.unwrap();
         let watch = body(&observer.call("control", control("start-session", json!({}))).await)["sessionId"].clone();
         let after = observer.call("control", control("observe", json!({"sessionId":watch,"windowId":"win-1"}))).await;
@@ -287,17 +323,17 @@ async fn interrupt_list(interrupt: Interrupt) {
     } else {
         // The local CLI's independent session must survive a change to MCP.
         let local = async |action: &str, value: Value| {
-            let result = read(&["devices", "control", "computer/computer", "computer-use", action, "--body", &value.to_string()]).await;
+            let result = cli.read(&["devices", "control", "computer/computer", "computer-use", action, "--body", &value.to_string()]).await;
             result["response"]["body"].clone()
         };
         let local_id = local("start-session", json!({})).await["sessionId"].clone();
         assert!(local_id.is_string());
         let revoke = async {
-            wait_for("perform-actions", "running").await;
+            cli.wait_for("perform-actions", "running").await;
             if matches!(interrupt, Interrupt::InvalidSnapshot) {
                 fs::write(th.home.instances_dir().join("broken.toml"), "[").unwrap();
             }
-            let off = read(&["agent", "computer-access", "--off"]).await;
+            let off = cli.read(&["agent", "computer-access", "--off"]).await;
             assert_eq!(off["mcpEnabled"], false, "{off}");
             assert_eq!(off["savedMcpEnabled"], false, "{off}");
         };
@@ -314,7 +350,7 @@ async fn interrupt_list(interrupt: Interrupt) {
         local("end-session", json!({"sessionId":local_id})).await;
     }
     client.close().await;
-    read(&["stop"]).await;
+    cli.read(&["stop"]).await;
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
             if let Some(exit) = daemon.0.try_wait().unwrap() {

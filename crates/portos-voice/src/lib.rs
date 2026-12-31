@@ -2,6 +2,8 @@
 //! policy. Providers own the wire protocol. Audio in both directions is
 //! mono, signed 16-bit little-endian PCM at [`SAMPLE_RATE`] Hz.
 pub mod grok;
+mod handoff;
+pub use handoff::Handoff;
 
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -14,6 +16,9 @@ pub const MAX_TEXT_BYTES: usize = 65_536;
 #[derive(Debug, PartialEq)]
 pub enum Input {
     Audio(Vec<u8>),
+    /// Discard uncommitted microphone audio. After a change of control,
+    /// wait for `InputCleared` before accepting a new spoken request.
+    ClearAudio,
     Text {
         text: String,
         /// When the host received the request, before any queuing. None for
@@ -59,8 +64,15 @@ pub enum Event {
     Clear,
     /// Local observation of the start of a spoken user turn. The same
     /// timestamp is carried by the turn's tool calls.
-    SpeechStarted(std::time::Instant),
+    SpeechStarted {
+        at: std::time::Instant,
+        /// If present, ties late transcript snapshots to this utterance.
+        item: Option<String>,
+    },
     SpeechStopped,
+    /// The provider acknowledged `ClearAudio` and any pending voice turn
+    /// has been isolated from the next request.
+    InputCleared,
     TranscriptDelta(String),
     Transcript {
         /// Identity shared with the corresponding audio, when supplied.
@@ -93,6 +105,8 @@ pub enum Error {
     AgentRefused,
     #[error("The Grok agent stopped after starting a tool. Check what happened before repeating the task.")]
     AgentOutcomeUnknown,
+    #[error("The person stopped computer control. Wait for a new request before continuing.")]
+    AgentInterrupted,
     #[error("Sign in to your Grok account in Droid settings.")]
     SignInExpired,
     #[error("Grok account sign-in was denied.")]

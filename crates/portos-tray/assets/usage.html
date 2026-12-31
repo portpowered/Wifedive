@@ -20,6 +20,7 @@
   p { margin: 0; }
   .row { display: flex; gap: var(--space-2); align-items: baseline; justify-content: space-between; flex-wrap: wrap; }
   .window { margin-top: var(--space-4); }
+  #grok p, #grok .row { margin-top: var(--space-3); }
   .value { font: var(--type-label); font-variant-numeric: tabular-nums; }
   .reset, #none, #loading { font: var(--type-caption); color: var(--color-muted-foreground); }
   #none, .warning { margin-top: var(--space-2); }
@@ -37,7 +38,18 @@
 </head>
 <body>
 <main aria-live="polite">
-  <p id="loading" role="status">Checking plan usage…</p>
+  <p id="loading" role="status">Checking usage…</p>
+  <section id="grok" hidden>
+    <h1 id="grok-title"></h1>
+    <div id="grok-meter" hidden>
+      <p>This month (UTC)</p>
+      <div class="row">Connected time<span class="value" id="grok-time"></span></div>
+      <div class="row">Calls<span class="value" id="grok-calls"></span></div>
+      <p class="reset">The local estimate for this profile updates after each call ends.</p>
+    </div>
+    <p id="grok-unavailable" hidden>The local call estimate is unavailable.</p>
+    <p>Wifedive doesn’t track task usage here. Check your xAI account for billing.</p>
+  </section>
   <div id="snapshot" hidden>
     <section>
       <h1>Plan usage</h1>

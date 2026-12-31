@@ -102,6 +102,7 @@ impl View {
 
 pub(super) struct Setup {
     pub(super) grok: Option<super::grok::Job>,
+    pub(super) completion: first_run::Completion,
     pub(super) window: Window,
     pub(super) webview: WebView,
     /// Kept as long as the webview (dropped after it): its data folder,
@@ -169,7 +170,7 @@ pub(super) fn open_setup(
         .with_navigation_handler(|to| to.starts_with(ORIGIN))
         .build(&window)
         .map_err(|e| e.to_string())?;
-    Ok(Setup { window, webview, _context: context, view, grok: None })
+    Ok(Setup { window, webview, _context: context, view, grok: None, completion: first_run::Completion::default() })
 }
 
 fn setup_ipc(generation: u64, post: impl Fn(User)) -> impl Fn(Request<String>) {

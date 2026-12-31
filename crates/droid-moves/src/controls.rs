@@ -2624,6 +2624,10 @@ mod tests {
             let before = camera.log().len();
             controls.press_turn(way);
             eventually("the turn", || camera.log().last() == Some(&format!("turn {way:?}")) && camera.log().len() > before);
+            // The camera logs the request before the worker has its answer.
+            // A stop that overtakes that answer correctly sends a second stop,
+            // covered by a_release_that_overtakes_the_start_stops_the_camera_again.
+            eventually("its answer", || controls.shared.lock().turn.as_ref().is_some_and(|t| t.way == way && t.answered));
         };
         let logged = |want: &[&str]| {
             eventually("what comes next", || camera.log().ends_with(&want.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()));

@@ -89,7 +89,9 @@ fn an_agent_that_hangs_up_ends_the_session_after_its_last_words_and_is_not_calle
     rig.pass(SECOND * 3);
     assert!(!rig.over(), "it is still being said");
     rig.voice.stick(false);
-    let exit = rig.ends(ExitReason::AgentFinished);
+    // The voice and speaker use real time. Do not advance the last-words
+    // deadline by twenty simulated seconds while the voice thread wakes up.
+    let exit = rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent hung up. It is on its way back to its dock");
     assert!(rig.said(&["Goodbye."]));
     assert_eq!(rig.model.calls(), 1, "nobody calls it back");

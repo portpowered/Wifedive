@@ -9,7 +9,17 @@ use std::{
     fs,
     path::Path,
     process::{Command, Output, Stdio},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
+
+// A concurrent fork can inherit a writable descriptor for another test's
+// fresh executable until exec. Linux then refuses to start it with ETXTBSY.
+// Keep fixture writes and child launches in different tests from overlapping.
+fn package_test() -> (MutexGuard<'static, ()>, TestHome) {
+    static PACKAGING: Mutex<()> = Mutex::new(());
+    let guard = PACKAGING.lock().unwrap_or_else(PoisonError::into_inner);
+    (guard, TestHome::new())
+}
 
 fn package(root: &Path) {
     let bundle = root.join("plugins/agent");
@@ -42,7 +52,7 @@ fn invoke(profile: &TestHome, exe: &Path, args: &[&str], code: i32) -> Output {
 
 #[test]
 fn standalone_cli_does_not_search_path_for_companions() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let copy = profile.path().join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_wifedive"), &copy).unwrap();
     let error = invoke(&profile, &copy, &["--status", "--json"], 1);
@@ -53,7 +63,7 @@ fn standalone_cli_does_not_search_path_for_companions() {
 #[cfg(target_os = "macos")]
 #[test]
 fn upgrading_the_same_install_repairs_an_idle_unmodified_droid_without_editing_settings() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     package(&root);
     let exe = root.join("wifedive");
@@ -62,7 +72,8 @@ fn upgrading_the_same_install_repairs_an_idle_unmodified_droid_without_editing_s
     let signed_only = fs::read_to_string(&config).unwrap().replace("allow_unsigned = true", "allow_unsigned = false");
     fs::write(&config, &signed_only).unwrap();
     invoke(&profile, &exe, &[], 2);
-    let instance = profile.home.instances_dir().join("agent.toml");
+    let instance = profile.home.instances_dir().join("custom-droid.toml");
+    fs::rename(profile.home.instances_dir().join("agent.toml"), &instance).unwrap();
     let edited = fs::read_to_string(&instance).unwrap().replace("voice = \"grok\"", "voice = \"off\" # my choice");
     fs::write(&instance, &edited).unwrap();
     let installed = profile.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
@@ -105,7 +116,7 @@ fn upgrading_the_same_install_repairs_an_idle_unmodified_droid_without_editing_s
 #[cfg(target_os = "macos")]
 #[test]
 fn an_older_install_without_a_receipt_gets_a_profile_specific_setup_command() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("old package");
     package(&root);
     let exe = root.join("wifedive");
@@ -119,6 +130,12 @@ fn an_older_install_without_a_receipt_gets_a_profile_specific_setup_command() {
         .output()
         .unwrap();
     assert_eq!(setup.status.code(), Some(69), "{setup:?}");
+    // The tray runs agent setup after its initial reconciliation. A current
+    // package must record the new droid before the next launch. Remove this
+    // receipt to simulate upgrading from an older package.
+    let receipt = profile.home.state_dir().join("bundled-agent/0.1.0");
+    assert!(receipt.is_file());
+    fs::remove_file(receipt).unwrap();
     let instance = profile.home.instances_dir().join("agent.toml");
     let settings = fs::read(&instance).unwrap();
     let installed = profile.home.plugin_dir("agent", "0.1.0").join("config.schema.json");
@@ -137,7 +154,7 @@ fn an_older_install_without_a_receipt_gets_a_profile_specific_setup_command() {
 
 #[test]
 fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     package(&root);
     let exe = root.join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
@@ -172,11 +189,19 @@ fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
         assert_eq!(error["error"]["reason"], "GROK_TASK_INVALID");
         assert_eq!(error["error"]["type"], "INVALID_PARAMS");
     }
-    let edited = initial.replace("voice = \"grok\"", "voice = \"off\"");
-    fs::write(&instance, &edited).unwrap();
+    // Running agent setup again would overwrite this path, even if the
+    // file and provider otherwise survived.
+    let edited = initial.replace("voice = \"grok\"", "voice = \"off\"").replace("portos_path = ", "portos_path = '/custom/portos' # ");
+    assert!(edited.contains("/custom/portos"));
+    let renamed = profile.home.instances_dir().join("my-droid.toml");
+    fs::rename(&instance, &renamed).unwrap();
+    fs::write(&renamed, &edited).unwrap();
     invoke(&profile, &exe, &["--settings"], 2);
-    assert_eq!(fs::read_to_string(&instance).unwrap(), edited);
-    assert!(status()["codex"].is_null());
+    assert!(!instance.exists());
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), edited);
+    let returning = status();
+    assert_eq!(returning["instance"], true);
+    assert!(returning["codex"].is_null());
     #[cfg(unix)]
     {
         let alias = profile.path().join("link");
@@ -186,12 +211,53 @@ fn packaged_cli_reports_grok_only_readiness_and_preserves_the_profile() {
     }
 }
 
+#[test]
+fn a_damaged_or_foreign_instance_does_not_start_fresh_grok_setup() {
+    let (_guard, profile) = package_test();
+    let root = profile.path().join("package");
+    package(&root);
+    let exe = root.join(format!("wifedive{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(&exe, root.join(format!("portos-tray{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    let file = profile.home.instances_dir().join("my-droid.toml");
+    let foreign = "schema_version = 1\n[instance]\nid = 'agent'\nplugin = 'mock-light'\nversion = '0.1.0'\n[config]\n";
+    for damaged in ["[instance", "[config]\nvoice = 'grok'\n", foreign] {
+        fs::write(&file, damaged).unwrap();
+        let result = invoke(&profile, &exe, &[], 2);
+        let error = String::from_utf8(result.stderr).unwrap();
+        let line: Value = serde_json::from_str(error.lines().last().unwrap()).unwrap();
+        assert_eq!(line["error"]["type"], "INVALID_CONFIG");
+        for args in [
+            &["agent", "setup", "--grok-default"][..],
+            &["agent", "settings"],
+            &["agent", "settings", "set", "camera=true"],
+            &["agent", "settings", "set", "grok_camera=true"],
+            &["agent", "doctor", "--grok"],
+        ] {
+            let setup = Command::new(root.join(format!("portos{}", std::env::consts::EXE_SUFFIX)))
+                .arg("--home")
+                .arg(profile.path())
+                .args(args)
+                .env("PORTOS_ERROR_FORMAT", "json")
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            assert_eq!(setup.status.code(), Some(3), "{args:?}: {setup:?}");
+            let stderr = String::from_utf8(setup.stderr).unwrap();
+            let error: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
+            assert_eq!(error["error"]["type"], "INVALID_CONFIG");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), damaged);
+        assert!(!profile.home.instances_dir().join("agent.toml").exists());
+        assert!(!profile.home.plugins_dir().join("agent").exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn relative_profiles_are_absolute_before_the_worker_changes_directory() {
     use std::os::unix::fs::PermissionsExt;
 
-    let profile = TestHome::new();
+    let (_guard, profile) = package_test();
     let root = profile.path().join("package");
     fs::create_dir_all(root.join("plugins/agent")).unwrap();
     fs::write(root.join("plugins/agent/plugin.toml"), "").unwrap();

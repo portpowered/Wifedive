@@ -597,7 +597,7 @@ struct Owner {
     turn_fresh: bool,
     /// A hand-off's turn, interrupted, and the line to hear when it ends.
     replaced: Option<String>,
-    pending_line: Option<String>,
+    pending_line: Option<direct::Spoken>,
     /// The lines this direct call passed to the brain lately.
     lines: Lines,
     /// The brain's message being written, said a sentence at a time.

@@ -17,7 +17,10 @@
   // Not so with Wifedive: it needs no Port OS account, so the start there is
   // one line, "Starting Port OS Wifedive", with no steps and no sign-in. Until
   // the tray has said whether there is a wifedive instance, the page assumes it.
-  const wifedive = () => document.body.classList.contains("wifedive") || oobe.checking();
+  // Setup can reopen after the provider choice or start from the CLI.
+  // Wait for both snapshots before deciding whether a Cloud link is needed.
+  let awaitingProfile = view === "setup";
+  const wifedive = () => document.body.classList.contains("wifedive") || oobe.checking() || awaitingProfile;
   const signInRequired = () => view === "setup" && !wifedive() && !oobe.standaloneVoice();
   const stages = () => (signInRequired() ? ["daemon", "cloud", "droid", "ready"] : ["daemon", "droid", "ready"]);
 
@@ -33,8 +36,12 @@
   let choosing = false;
   let settingUpGrok = false;
   let grokActivated = false;
+  function sendGrok(msg) {
+    const start = ["grok-sign-in", "grok-verify-account", "grok-activate"].includes(msg.cmd);
+    send(start ? { ...msg, backgroundTasks: $("grok-background").checked } : msg);
+  }
   const auth = window.createGrokAuth({
-    send, setup: true, changed: render, verified: () => {},
+    send: sendGrok, setup: true, changed: render, verified: () => {},
     select: () => { $("grok-result").textContent = ""; },
   });
   const carousel = window.createPortosCarousel($, render, () => !wifedive() && !oobe.standaloneVoice());
@@ -54,10 +61,17 @@
     const failed = boot.stage === "failed";
     document.body.classList.toggle("failed", failed);
     const starting = !ready || view === "boot" || !signedIn();
-    const checking = view === "setup" && oobe.checking();
+    const checking = view === "setup" && (oobe.checking() || awaitingProfile);
     const grok = view === "setup" && ready && (settingUpGrok || (oobe.standaloneVoice() && !grokActivated));
     $("grok-choice").hidden = view !== "setup" || !ready || grok || checking || oobe.standaloneVoice() || choosing || step !== 0;
+    if (boot.stage === "provider") {
+      $("title").textContent = "Set up Port OS Wifedive";
+      $("progress").hidden = $("footer").hidden = true;
+      show("view-provider");
+      return;
+    }
     if (grok) {
+      $("grok-background").disabled = $("grok_auth").disabled = auth.busy() || $("grok-activate").disabled;
       $("grok-activate").hidden = auth.account();
       $("grok-cancel").hidden = auth.busy();
       $("title").textContent = "Set up Port OS Wifedive";
@@ -113,6 +127,7 @@
   }
 
   function renderBoot() {
+    if (boot.stage === "provider") return;
     const failed = boot.stage === "failed";
     const signIn = !failed && stageAt() === "cloud";
     const cloudFailed = signIn && cloud?.state === "failed";
@@ -231,12 +246,14 @@
   // Called by the tray (see page.rs).
   window.portosSetup = (state) => {
     if ("grokAccountAvailable" in state && !auth.busy() && !$("grok-activate").disabled) {
+      // The saved preference seeds the checkbox. Once edited, a refresh
+      // changes its default without overwriting the user's current choice.
+      if (typeof state.grokBackgroundTasks === "boolean") $("grok-background").defaultChecked = state.grokBackgroundTasks;
       auth.fill(state, state.grokAuth, false);
     }
     if (state.grokAccount) auth.receive(state.grokAccount);
     if (state.grokActivated || state.grokKey) {
       $("grok-activate").disabled = $("grok-cancel").disabled = $("grok-key").disabled = false;
-      $("grok_auth").disabled = false;
       $("grok-result").textContent = state.grokKey?.message || "";
       if (state.grokActivated) {
         if (auth.account()) auth.receive({ phase: "ready" });
@@ -288,9 +305,10 @@
     if (typeof state.droid === "boolean") $("camera").disabled = !state.droid;
     if ("cameraError" in state) $("camera-error").textContent = state.cameraError || "";
     if (state.agents) setAgents(state.agents);
-    if ("wifedive" in state || "skipCodex" in state || "wifediveRefreshError" in state || "save" in state || "wifediveError" in state) {
+    if ("wifedive" in state || "standaloneVoice" in state || "skipCodex" in state || "wifediveRefreshError" in state || "save" in state || "wifediveError" in state) {
       const at = SETUP[step];
       const then = oobe.update(state);
+      if (typeof state.standaloneVoice === "boolean") awaitingProfile = false;
       SETUP = oobe.steps(BASE);
       step = Math.max(0, SETUP.indexOf(at) >= 0 ? SETUP.indexOf(at) : Math.min(step, SETUP.length - 1));
       if (then) then();
@@ -301,6 +319,13 @@
 
   // ---- To the tray ---------------------------------------------------------
 
+  for (const provider of ["chatgpt", "grok"]) {
+    $("first-" + provider).onclick = () => {
+      if (boot.stage !== "provider") return;
+      $("first-chatgpt").disabled = $("first-grok").disabled = true;
+      send({ cmd: "first-voice", provider });
+    };
+  }
   $("grok-start").onclick = () => {
     carousel.quiet();
     settingUpGrok = true;
@@ -315,11 +340,11 @@
     render();
   };
   $("grok-activate").onclick = () => {
-    if (auth.account()) return;
-    $("grok_auth").disabled = true;
+    if (auth.account() || auth.busy()) return;
     $("grok-activate").disabled = $("grok-cancel").disabled = $("grok-key").disabled = true;
     $("grok-result").textContent = "Checking with xAI…";
-    send({ cmd: "grok-activate", key: $("grok-key").value });
+    render();
+    sendGrok({ cmd: "grok-activate", key: $("grok-key").value });
     $("grok-key").value = "";
   };
   $("boot-retry").onclick = () => {
