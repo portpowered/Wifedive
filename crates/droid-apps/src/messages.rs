@@ -13,7 +13,7 @@ use crate::canvas::{Canvas, Hits, Point, Rect, under};
 use crate::home::{Film, Found, Home, Marked, Marks, Media, People, Person, Reply, Sent, answer, drawable, tell_apart};
 use crate::look::{
     FIELD_FILL, GREYED_FILL, GREYED_LABEL, LABEL, OUTLINE, PRESSED_FILL, PRESSED_LABEL, ROW_BUTTON_FILL, ROW_LABEL, SOUND_FILL, STOP_FILL,
-    Scale,
+    Scale, fitting,
 };
 use crate::pick::{Pick, Picker, SAID, say, tail};
 use crate::{files, notebook, typed};
@@ -187,7 +187,9 @@ impl MessagesApp {
         let busy = draft.sending.is_some();
         let plain = if busy { grey } else { (ROW_BUTTON_FILL, LABEL) };
         button(canvas, BACK, "< All people", plain, Button::Back);
-        canvas.text_within((s.x(NAME.0), s.y(NAME.1)), s.x(580), s.text(3), LABEL, &format!("To {}", draft.to.name));
+        // Smaller rather than cut: the end of a phone number is in it.
+        let (to, room) = (format!("To {}", draft.to.name), s.x(580));
+        canvas.text_within((s.x(NAME.0), s.y(NAME.1)), room, fitting(&to, room, s.text(3)), LABEL, &to);
         s.outlined(canvas, s.rect(FIELD), OUTLINE, FIELD_FILL);
         let field = (FIELD.0 + 12, FIELD.1 + 12, FIELD.2 - 24, FIELD.3 - 24);
         if draft.text.is_empty() {
@@ -427,7 +429,7 @@ impl App for MessagesApp {
         "Messages: WhatsApp messages to the people in your owner's address book. They come from your owner's own account. Type a part of a \
 name, click the person, type the message; Take picture, From Notes and Film 10 s put a picture or a film with it; then SEND, and Yes, send. \
 Write only when your owner's instructions or a person ask for it, and say in it that you are the droid. You cannot see answers. Never send \
-the same message twice."
+the same message twice. Digits after a name are the end of the phone number: when you know the number, write only if they match. Without digits, trust the name."
     }
 
     fn draw(&self, canvas: &mut Canvas<'_>) -> Hits<String> {
@@ -559,6 +561,22 @@ mod tests {
         b.click("Clear");
         assert_eq!(b.names()[1], "Anna Lee", "the last one is on top");
         assert_eq!(b.rows("input"), ["message of 16 letters to Anna Lee"]);
+    }
+
+    #[test]
+    fn the_end_of_a_number_is_seen_after_a_long_name_that_can_be_searched() {
+        let sheet = |ending: &str| {
+            let name = format!("Hans-J\u{fc}rgen M\u{fc}ller-L\u{fc}denscheidt of the Third Floor ...{ending}, Acme");
+            let (mut b, _) = tab(&[&name, "Bob"], None);
+            b.text("floor");
+            let list = b.picture();
+            assert_eq!(b.names().len(), 2, "only one is found");
+            b.text("\n");
+            assert!(b.app.draft.is_some());
+            (list, b.picture())
+        };
+        let (one, other) = (sheet("0123"), sheet("0124"));
+        assert!(one.0 != other.0 && one.1 != other.1, "the last digit is on the list and on the sheet");
     }
 
     #[test]
