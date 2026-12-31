@@ -26,15 +26,9 @@ fn pcm_voice_streams_audio_text_and_interruptions_only_while_connected() {
         ..Frame::default()
     });
     let dir = tempfile::tempdir().unwrap();
-    // As in the avatar, call_wav is a Windows option. On macOS Chrome's
-    // sandbox cannot read a test WAV. Its built-in fake mic produces tones.
-    let args = if cfg!(windows) {
-        let wav = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../droid-sound/testdata/words.wav");
-        vec![format!("--use-file-for-fake-audio-capture={}", wav.display()).into()]
-    } else {
-        Vec::new()
-    };
-    let browser = Browser::launch(&exe, &dir.path().join("profile"), &dir.path().join("browser.log"), &args);
+    // Use Chromium's built-in fake microphone on every platform. A sandboxed file-backed
+    // capture can open a live track but deliver only silence when it cannot read the WAV.
+    let browser = Browser::launch(&exe, &dir.path().join("profile"), &dir.path().join("browser.log"), &[]);
     let mut page = browser.page();
     page.open_with(include_str!("pcm.test.js"), &server.url()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);

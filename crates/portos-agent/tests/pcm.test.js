@@ -63,7 +63,8 @@
     voice.emit({ type: "ready" });
     check(posted("/v1/call-up", "") && posted("/v1/call-text", "5"), "missing call acknowledgements");
     check(commands.length === 1 && commands[0].type === "text" && commands[0].text === "Hello", "wrong text");
-    await until("microphone PCM", () => packets.some((packet) => packet.some((n) => Math.abs(n) > 100)));
+    await until("the first microphone packet", () => packets.length > 0);
+    await until("non-silent microphone samples", () => packets.some((packet) => packet.some((n) => Math.abs(n) > 100)));
     check(packets.every((packet) => packet.length === 320), "wrong 20 ms frame size");
 
     voice.emit({ type: "reconnecting", active: true });

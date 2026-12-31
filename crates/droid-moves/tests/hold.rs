@@ -400,13 +400,18 @@ fn what_is_to_run_only_if_the_robot_is_free_takes_over_nothing_and_is_no_action(
     assert!(!runs(&vacuum) && vacuum.controls.status().held == Some(Motion::Forward));
     vacuum.controls.stop();
     vacuum.until("the stop", |rig| runs(rig));
+    drop(vacuum);
+
+    // STOP can return while the held step is on its way to the fake. Check the trip home on
+    // a fresh vacuum so a late arrival cannot count as a move by the idle macro.
+    let vacuum = rig_of(false, None, None);
+    assert!(runs(&vacuum));
     vacuum.controls.go_home();
-    let sent = vacuum.sent().len();
     assert!(!runs(&vacuum) && vacuum.controls.status().going_home);
     vacuum.run_to(20_000);
-    assert_eq!(vacuum.sent().len(), sent);
+    assert_eq!(vacuum.sent(), Vec::<u128>::new());
     vacuum.controls.run_line("F0.1").unwrap();
-    vacuum.until("the droid drives again", |rig| rig.sent().len() > sent);
+    vacuum.until("the droid drives again", |rig| !rig.sent().is_empty());
     vacuum.controls.stop_for_good().unwrap();
     assert!(vacuum.controls.run_if_free(vacuum.items("R15"), 5000).unwrap_err().contains("the run is ending"));
 }
