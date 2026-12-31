@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<!--
+  The page a Chromecast opens to show a live WebRTC stream (a Custom Web
+  Receiver). Host it where the Chromecast can load it, register its address in
+  the Google Cast SDK Developer Console, and give the application ID to the
+  plugin as viewer_app_id. See docs/guides/google-cast.md.
+
+  The plugin talks to it on the namespace below, one JSON answer per request:
+    OFFER  {viewId, iceServers, title?, maxDuration, answerSeconds} -> {type: "OFFER", sdp}
+    ANSWER {viewId, sdp}                                            -> {type: "OK"}
+    STATE  {}                                                       -> {type: "STATE", state, viewId?, width?, height?, frames?}
+  A request that fails is answered {type: "ERROR", reason, message}.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Port OS live view</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      video { width: 100%; height: 100%; object-fit: contain; }
+      #title { position: fixed; left: 4vw; bottom: 6vh; color: #fff; font: 500 4vh sans-serif; text-shadow: 0 0 1vh #000; transition: opacity 0.6s; }
+      #title.hidden { opacity: 0; }
+    </style>
+    <script src="//www.gstatic.com/cast/sdk/libs/caf_receiver/v3/cast_receiver_framework.js"></script>
+  </head>
+  <body>
+    <video id="video" autoplay playsinline></video>
+    <div id="title" class="hidden"></div>
+    <script>
+      const NAMESPACE = "urn:x-cast:com.portos.viewer";
+      const GATHER_MS = 3000; // An offer goes out with the candidates found by then.
+      const LOST_MS = 10000; // How long a broken connection may take to come back.
+      const TITLE_MS = 5000;
+      const video = document.getElementById("video");
+      const title = document.getElementById("title");
+      const context = cast.framework.CastReceiverContext.getInstance();
+      let view = null; // The one view: {id, peer, state, timers}
+
+      class ViewError extends Error {
+        constructor(reason, message) {
+          super(message);
+          this.reason = reason;
+        }
+      }
+
+      function later(of, ms, run) {
+        const timer = setTimeout(() => { if (view === of) run(); }, ms);
+        of.timers.push(timer);
+        return timer;
+      }
+
+      function drop() {
+        if (!view) return;
+        view.timers.forEach(clearTimeout);
+        view.peer.close();
+        view = null;
+        video.srcObject = null;
+        title.classList.add("hidden");
+      }
+
+      // The view is over: the TV goes back to its home screen.
+      function end() {
+        drop();
+        context.stop();
+      }
+
+      function gathered(peer) {
+        if (peer.iceGatheringState === "complete") return Promise.resolve();
+        return new Promise((resolve) => {
+          setTimeout(resolve, GATHER_MS);
+          peer.addEventListener("icegatheringstatechange", () => { if (peer.iceGatheringState === "complete") resolve(); });
+        });
+      }
+
+      // Droids and cameras send H.264, so nothing else is offered where the browser lets us choose.
+      function onlyH264(transceiver) {
+        const all = (window.RTCRtpReceiver && RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities("video") || { codecs: [] }).codecs;
+        const wanted = all.filter((c) => /^video\/(h264|rtx)$/i.test(c.mimeType));
+        if (!wanted.some((c) => /h264/i.test(c.mimeType))) throw new ViewError("NO_H264", "this device cannot receive H.264 over WebRTC");
+        if (transceiver.setCodecPreferences) transceiver.setCodecPreferences(wanted);
+      }
+
+      function play(mine) {
+        video.play().catch(() => {
+          // A browser that refuses to start with sound starts without it.
+          if (view !== mine) return;
+          video.muted = true;
+          video.play().catch(() => {});
+        });
+      }
+
+      async function offer(request) {
+        if (!window.RTCPeerConnection) throw new ViewError("NO_WEBRTC", "this device has no WebRTC");
+        drop();
+        const peer = new RTCPeerConnection({ iceServers: request.iceServers || [] });
+        const mine = (view = { id: request.viewId, peer, state: "CONNECTING", timers: [] });
+        const stream = new MediaStream();
+        let lost = null;
+        peer.ontrack = (event) => {
+          stream.addTrack(event.track);
+          if (view !== mine || video.srcObject === stream) return;
+          video.muted = false;
+          video.srcObject = stream;
+          play(mine);
+        };
+        peer.onconnectionstatechange = () => {
+          if (view !== mine) return;
+          clearTimeout(lost);
+          if (peer.connectionState === "failed") end();
+          else if (peer.connectionState === "disconnected") lost = later(mine, LOST_MS, end);
+        };
+        video.onplaying = () => {
+          if (!view || view.state === "PLAYING") return;
+          view.state = "PLAYING";
+          const shown = view;
+          if (shown.title) {
+            title.textContent = shown.title;
+            title.classList.remove("hidden");
+            later(shown, TITLE_MS, () => title.classList.add("hidden"));
+          }
+        };
+        mine.title = request.title;
+        mine.maxDuration = request.maxDuration;
+        try {
+          onlyH264(peer.addTransceiver("video", { direction: "recvonly" }));
+          peer.addTransceiver("audio", { direction: "recvonly" });
+          await peer.setLocalDescription(await peer.createOffer());
+          await gathered(peer);
+        } catch (error) {
+          if (view === mine) drop();
+          error.closes = !view; // Closed once the refusal is sent.
+          throw error;
+        }
+        if (view !== mine) throw new ViewError("REPLACED", "a newer view took over");
+        mine.unanswered = later(mine, request.answerSeconds * 1000, end);
+        return { type: "OFFER", sdp: peer.localDescription.sdp };
+      }
+
+      async function answer(request) {
+        const mine = view;
+        if (!mine || mine.id !== request.viewId || mine.peer.signalingState !== "have-local-offer") {
+          throw new ViewError("NO_VIEW", "no view with this ID waits for an answer");
+        }
+        try {
+          await mine.peer.setRemoteDescription({ type: "answer", sdp: request.sdp });
+        } catch (error) {
+          throw new ViewError("ANSWER_REJECTED", "the answer does not fit the offer");
+        }
+        clearTimeout(mine.unanswered);
+        later(mine, mine.maxDuration * 1000, end);
+        // Applied, but no picture ever came.
+        later(mine, 30000, () => { if (mine.state !== "PLAYING") end(); });
+        return { type: "OK" };
+      }
+
+      function state() {
+        if (!view) return { type: "STATE", state: "IDLE" };
+        const quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : {};
+        return { type: "STATE", state: view.state, viewId: view.id, width: video.videoWidth, height: video.videoHeight, frames: quality.totalVideoFrames || 0 };
+      }
+
+      const handlers = { OFFER: offer, ANSWER: answer, STATE: state };
+
+      async function receive(event) {
+        const request = event.data || {};
+        let reply;
+        let closes = false;
+        try {
+          if (!Object.prototype.hasOwnProperty.call(handlers, request.type)) throw new ViewError("INVALID_REQUEST", "unknown request");
+          reply = await handlers[request.type](request);
+        } catch (error) {
+          closes = Boolean(error.closes);
+          reply = { type: "ERROR", reason: error.reason || "VIEW_FAILED", message: String(error.message || error) };
+        }
+        context.sendCustomMessage(NAMESPACE, event.senderId, Object.assign({ requestId: request.requestId }, reply));
+        if (closes) setTimeout(() => { if (!view) context.stop(); }, 500);
+      }
+
+      context.addCustomMessageListener(NAMESPACE, receive);
+      const options = new cast.framework.CastReceiverOptions();
+      options.disableIdleTimeout = true; // It plays no Cast media, so the framework would close it after some minutes.
+      options.customNamespaces = { [NAMESPACE]: cast.framework.system.MessageType.JSON };
+      context.start(options);
+    </script>
+  </body>
+</html>
