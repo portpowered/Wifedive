@@ -3,7 +3,7 @@
   const PCM_RATE = 16000;
   const MAX_BUFFERED_BYTES = PCM_RATE * 2 / 4; // 250 ms of microphone audio
   const MAX_PLAYBACK_S = 30;
-  const PCM_READY_MS = 35000; // credential, socket and provider handshake can each take 10 s
+  const PCM_READY_MS = 35000; // Local worker, key lookup, socket and session setup.
 
   // Runs on the audio thread. Keep the context at the device's native rate
   // (including 44.1 kHz on some Macs) and average the part of each input
@@ -161,7 +161,14 @@
         if (data instanceof ArrayBuffer) return c.up && play(data);
         const event = JSON.parse(data);
         if (event.type === "error") return finish(event.message || "The voice call failed", event.error?.data?.reason);
-        if (event.type === "reconnecting" && !hangingUp) {
+        if (event.type === "preparing" && !c.up && !c.preparing) {
+          // Only the local worker can extend startup for account renewal.
+          // Allow the advertised bound once, plus five seconds for local IPC.
+          if (!Number.isSafeInteger(event.ready_ms) || event.ready_ms <= 0 || event.ready_ms > 180000) return;
+          c.preparing = true;
+          clearTimeout(c.slowTimer);
+          c.slowTimer = setTimeout(() => finish("The voice service didn't answer", "CALL_TIMEOUT"), event.ready_ms + 5000);
+        } else if (event.type === "reconnecting" && !hangingUp) {
           c.reconnecting = event.active;
           if (c.reconnecting) microphone.disconnect();
           else microphone.connect(recorder);
@@ -173,6 +180,7 @@
           c.slowTimer = setTimeout(() => finish(), (MAX_PLAYBACK_S + 1) * 1000);
         } else if (event.type === "ready" && !c.up) {
           clearTimeout(c.slowTimer);
+          c.preparing = false;
           microphone.connect(recorder);
           recorder.connect(audio.destination); // the worklet's output is silent
           callUp(c);

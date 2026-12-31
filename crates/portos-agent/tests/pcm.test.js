@@ -59,8 +59,33 @@
     check(searchParams.get("session") === "s-1", "wrong session");
     check(!stream.getVideoTracks().length && !snapshots.length, "opened the camera");
     check(!packets.length && !commands.length, "sent before ready");
+    const bubble = document.getElementById("bubble");
+    const preparation = { type: "preparing", ready_ms: 160000 };
+    const timers = [];
+    const schedule = window.setTimeout;
+    window.setTimeout = (fn, ms) => {
+      timers.push(ms);
+      return schedule(fn, ms);
+    };
+    try {
+      voice.emit({ type: "preparing", ready_ms: -1 });
+      voice.emit({ type: "preparing", ready_ms: 999999 });
+      voice.emit(preparation);
+      voice.emit(preparation);
+    } finally {
+      window.setTimeout = schedule;
+    }
+    check(timers.length === 1 && timers[0] === 165000, "account startup can extend the watchdog only once");
+    check(bubble.classList.contains("shown") && bubble.textContent.includes("Connecting to Grok"), "slow setup not shown");
+    check(!packets.length && !commands.length && !posted("/v1/call-up", ""), "preparing acted like ready");
     voice.emit({ type: "ready" });
     voice.emit({ type: "ready" });
+    voice.emit(preparation);
+    check(!bubble.classList.contains("shown"), "stale account status after ready");
+    for (const code of ["GROK_ACCOUNT_UNAVAILABLE", "GROK_AGENT_REFUSED", "GROK_UNREACHABLE", "GROK_VOICE_INVALID"]) {
+      const card = window.PortosErrors.describe({ code });
+      check(card.known && !!card.fix && !card.what.includes("voice list"), "missing Grok guidance for " + code);
+    }
     check(posted("/v1/call-up", "") && posted("/v1/call-text", "5"), "missing call acknowledgements");
     check(commands.length === 1 && commands[0].type === "text" && commands[0].text === "Hello", "wrong text");
     await until("the first microphone packet", () => packets.length > 0);

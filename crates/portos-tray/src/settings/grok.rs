@@ -41,7 +41,11 @@ impl AccountAction {
 /// enables both Grok Voice and the default delegate for this profile.
 pub(super) fn access(msg: &Value) -> Option<grok::Access> {
     let model = msg["agentModel"].as_str().filter(|s| !s.is_empty());
-    match (msg["speech"].as_bool()?, model) {
+    capabilities(msg["speech"].as_bool()?, model)
+}
+
+fn capabilities(speech: bool, model: Option<&str>) -> Option<grok::Access> {
+    match (speech, model) {
         (true, Some(model)) => Some(grok::Access::Both(model.into())),
         (true, None) => Some(grok::Access::Voice),
         (false, Some(model)) => Some(grok::Access::Agent(model.into())),
@@ -53,6 +57,30 @@ fn setup_access(home: &Home) -> grok::Access {
     let config = crate::first_run::droid_config(home);
     let model = config.as_ref().and_then(|c| c.get("grok_agent_model")).and_then(Value::as_str);
     grok::Access::Both(model.unwrap_or(grok::agent::DEFAULT_MODEL).into())
+}
+
+// Credentials are stored independently of Save. Even if the user cancels
+// the draft, a replacement must keep the saved voice and agent working.
+// Only add checks that the draft does not already cover.
+fn additional_access(home: &Home, account: bool, draft: &grok::Access) -> Option<grok::Access> {
+    let config = crate::first_run::droid_config(home)?;
+    let setting = |key: &str| config.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    if (setting("grok_auth") == Some("account")) != account {
+        return None;
+    }
+    let voice = setting("voice").unwrap_or("live");
+    let delegate = setting("delegate_provider").unwrap_or("auto");
+    let speech = voice == "grok" && !draft.checks().any(|check| check.is_none());
+    let agent = match voice {
+        "grok" => matches!(delegate, "auto" | "grok"),
+        "live" | "off" => delegate == "grok",
+        _ => false,
+    };
+    let model = setting("grok_agent_model").unwrap_or(grok::agent::DEFAULT_MODEL);
+    let missing = capabilities(speech, (agent && !draft.checks().any(|check| check == Some(model))).then_some(model))?;
+    let replacing =
+        if account { grok::profile::account_set(&home.private_dir()) } else { FileSecrets::new(home).is_set(INSTANCE, GROK_KEY) };
+    replacing.then_some(missing)
 }
 
 /// The grant stays in native memory until the initiating window acknowledges
@@ -94,7 +122,7 @@ pub async fn authenticate(home: &Home, action: AccountAction, present: impl FnOn
             }
             Ok(Approved { grant: None, voices })
         }
-        AccountAction::SignIn(selection) => sign_in(present, &selection.unwrap_or_else(|| setup_access(home))).await,
+        AccountAction::SignIn(selection) => sign_in(home, present, &selection.unwrap_or_else(|| setup_access(home))).await,
         _ => Err(portos_voice::Error::InvalidInput),
     }
     .map_err(|e| failure(&e))
@@ -114,14 +142,17 @@ pub fn verification_url(url: &str) -> bool {
     crate::page::is_plain_https(url) && (url.starts_with("https://auth.x.ai/") || url.starts_with("https://accounts.x.ai/"))
 }
 
-async fn sign_in(present: impl FnOnce(&str, &str), access: &grok::Access) -> Result<Approved, portos_voice::Error> {
+async fn sign_in(home: &Home, present: impl FnOnce(&str, &str), access: &grok::Access) -> Result<Approved, portos_voice::Error> {
     let client = grok::profile::client_id().ok_or(portos_voice::Error::ClientRefused)?;
     let device = grok::account::begin(client).await?;
     if !verification_url(&device.url) {
         return Err(portos_voice::Error::Protocol);
     }
     present(&device.url, &device.user_code);
-    let account = device.poll().await?;
+    let mut account = device.poll().await?;
+    if let Some(extra) = additional_access(home, true, access) {
+        (account, _) = grok::profile::verify_grant(account, &extra).await?;
+    }
     let (account, voices) = grok::profile::verify_grant(account, access).await?;
     Ok(Approved { grant: Some(account), voices })
 }
@@ -161,30 +192,27 @@ pub struct CheckedKey {
 /// voice. Dropping this future cancels the check without touching the profile.
 pub async fn verify_key(home: &Home, key: &Private, access: Option<grok::Access>) -> Result<CheckedKey, Value> {
     let access = access.unwrap_or_else(|| setup_access(home));
-    check(home, key, async |key| {
-        let mut voices = Vec::new();
-        for model in access.checks() {
-            voices = grok::validate_for_async(key, model).await?;
-        }
-        Ok(voices)
-    })
-    .await
+    verify_key_with(home, key, &access, grok::validate_for_async).await
 }
 
-async fn check(
+async fn verify_key_with(
     home: &Home,
     candidate: &str,
-    validate: impl AsyncFnOnce(&str) -> Result<Vec<String>, portos_voice::Error>,
+    access: &grok::Access,
+    mut validate: impl AsyncFnMut(&str, Option<&str>) -> Result<Vec<String>, portos_voice::Error>,
 ) -> Result<CheckedKey, Value> {
     let candidate = candidate.trim();
     let existing;
-    let key = if candidate.is_empty() {
+    let (key, extra) = if candidate.is_empty() {
         existing = FileSecrets::new(home).get(INSTANCE, GROK_KEY).unwrap_or_default();
-        existing.as_str()
+        (existing.as_str(), None)
     } else {
-        candidate
+        (candidate, additional_access(home, false, access))
     };
-    let voices = validate(key).await.map_err(|e| json!({"grokKey":{"reason": e.reason(), "message": e.to_string()}}))?;
+    let mut voices = Vec::new();
+    for model in extra.iter().chain([access]).flat_map(grok::Access::checks) {
+        voices = validate(key, model).await.map_err(|e| json!({"grokKey":{"reason": e.reason(), "message": e.to_string()}}))?;
+    }
     Ok(CheckedKey { replacement: (!candidate.is_empty()).then(|| Private(candidate.to_owned())), voices })
 }
 
@@ -246,6 +274,64 @@ mod tests {
         assert!(access(&json!({"speech":false})).is_none());
     }
 
+    #[tokio::test]
+    async fn a_voice_only_draft_cannot_replace_the_saved_delegates_key_with_a_restricted_key() {
+        use grok::Access;
+        let th = portos_testkit::TestHome::new();
+        let home = &th.home;
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        std::fs::write(home.instances_dir().join("agent.toml"), "[config]\nvoice = 'grok'\n").unwrap();
+        let validate = async |_: &str, model: Option<&str>| {
+            if model.is_some() { Err(portos_voice::Error::AgentRefused) } else { Ok(vec!["eve".into()]) }
+        };
+        // A first-time user can explicitly choose voice only.
+        assert!(verify_key_with(home, "first", &Access::Voice, validate).await.is_ok());
+        let dir = home.private_dir().join("secrets/agent");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(GROK_KEY), "working").unwrap();
+        // Checking the existing credential has no write to protect.
+        assert!(verify_key_with(home, "", &Access::Voice, validate).await.is_ok());
+        let refused = verify_key_with(home, "replacement", &Access::Voice, validate).await.err().unwrap();
+        assert_eq!(refused["grokKey"]["reason"], "GROK_AGENT_REFUSED");
+        assert_eq!(FileSecrets::new(home).get(INSTANCE, GROK_KEY).unwrap(), "working");
+    }
+
+    #[test]
+    fn replacements_preserve_only_the_active_accounts_missing_capabilities() {
+        use grok::Access;
+        let th = portos_testkit::TestHome::new();
+        let home = &th.home;
+        std::fs::create_dir_all(home.instances_dir()).unwrap();
+        let configure = |options: &str| {
+            let config = format!("[config]\ngrok_auth = 'account'\ngrok_agent_model = 'grok-4.5'\n{options}\n");
+            std::fs::write(home.instances_dir().join("agent.toml"), config).unwrap();
+        };
+        configure("voice = 'grok'");
+        assert_eq!(additional_access(home, true, &Access::Voice), None);
+        let grant = grok::account::Account {
+            id: "test".into(),
+            client_id: "test".into(),
+            access_token: "test-bearer".into(),
+            refresh_token: "test-refresh".into(),
+            expires_at: u64::MAX,
+        };
+        grok::profile::save(&home.private_dir(), &grant).unwrap();
+        let old = Access::Agent("grok-4.5".into());
+        let next = Access::Agent("grok-4.7".into());
+        assert_eq!(additional_access(home, true, &Access::Voice), Some(old.clone()));
+        assert_eq!(additional_access(home, true, &old), Some(Access::Voice));
+        assert_eq!(additional_access(home, true, &next), Some(Access::Both("grok-4.5".into())));
+        assert_eq!(additional_access(home, true, &Access::Both("grok-4.5".into())), None);
+        for voice in ["off", "live"] {
+            configure(&format!("voice = '{voice}'\ndelegate_provider = 'grok'"));
+            assert_eq!(additional_access(home, true, &next), Some(old.clone()));
+        }
+        configure("voice = 'grok'\ndelegate_provider = 'chatgpt'");
+        assert_eq!(additional_access(home, true, &next), Some(Access::Voice));
+        configure("voice = 'live'");
+        assert_eq!(additional_access(home, true, &next), None);
+    }
+
     #[test]
     fn only_committed_grants_are_saved_and_the_page_gets_no_tokens() {
         let th = portos_testkit::TestHome::new();
@@ -286,15 +372,16 @@ mod tests {
     async fn stores_a_verified_key_through_the_cli_and_checks_it_again_without_rewriting() {
         let th = portos_testkit::TestHome::new();
         let cli = Cli { exe: portos_testkit::workspace_bin("portos"), home_arg: Some(th.path().into()), home: th.path().into() };
-        let validate = async |key: &str| {
+        let validate = async |key: &str, model: Option<&str>| {
             assert_eq!(key, "test-replacement");
+            assert_eq!(model, None);
             Ok(vec!["eve".to_owned()])
         };
-        let checked = check(&th.home, "test-replacement", validate).await.unwrap();
+        let checked = verify_key_with(&th.home, "test-replacement", &grok::Access::Voice, validate).await.unwrap();
         assert!(!FileSecrets::new(&th.home).is_set(INSTANCE, GROK_KEY));
         let stored = checked.store(|key| cli.store_grok_key(key));
         assert_eq!(stored["ok"], true, "{stored}");
-        let read = check(&th.home, "", validate).await.unwrap().store(|_| panic!("rewrote the saved key"));
+        let read = verify_key_with(&th.home, "", &grok::Access::Voice, validate).await.unwrap().store(|_| panic!("rewrote the saved key"));
         assert_eq!(read, stored);
         #[cfg(unix)]
         {
@@ -310,10 +397,11 @@ mod tests {
         let home = Home::new(dir.path());
         let input = Private::from("fake-api-key".to_owned());
         assert!(!format!("{input:?}").contains("fake-api-key"));
-        let rejected = check(&home, &input, async |_| Err(portos_voice::Error::Rejected)).await.err().unwrap();
+        let rejected =
+            verify_key_with(&home, &input, &grok::Access::Voice, async |_, _| Err(portos_voice::Error::Rejected)).await.err().unwrap();
         assert_eq!(rejected["grokKey"]["reason"], "GROK_KEY_REJECTED");
         assert!(!rejected.to_string().contains("fake-api-key"));
-        let checked = || check(&home, &input, async |_| Ok(vec!["eve".into()]));
+        let checked = || verify_key_with(&home, &input, &grok::Access::Voice, async |_, _| Ok(vec!["eve".into()]));
         let failed = checked().await.unwrap().store(|_| Err(std::io::Error::other("fake-api-key")));
         assert_eq!(failed["reason"], "SETTINGS_NOT_SAVED");
         assert!(!failed.to_string().contains("fake-api-key"));

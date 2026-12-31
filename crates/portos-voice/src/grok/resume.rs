@@ -40,16 +40,23 @@ where
             let identity = Arc::clone(&identity);
             let config = self.config.clone();
             let key = (self.resolve)();
-            async move {
+            open_socket(async move {
                 let key = key.await?;
                 // A replacement API key may belong to a different account.
                 // Never attach an existing conversation to that account.
                 bind_key(&identity, &key)?;
                 Grok::new(key, config).connect(id).await
-            }
+            })
         })
         .await
     }
+}
+
+// A key lookup and handshake share the usual short timeout. Account grants
+// resolve separately and apply this limit to each handshake, including the
+// single retry after a 401.
+pub(super) async fn open_socket<T>(open: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    timeout(WITHIN, open).await.map_err(|_| Error::Timeout)?
 }
 
 pub(super) fn bind_key(identity: &OnceLock<String>, key: &str) -> Result<(), Error> {
@@ -202,7 +209,8 @@ where
     Fut: Future<Output = Result<WebSocketStream<S>, Error>>,
 {
     let mut call = Call::default();
-    let mut stream = timeout(WITHIN, open(None)).await.map_err(|_| Error::Timeout)??;
+    // The opener bounds its own credential resolution and socket handshake.
+    let mut stream = open(None).await?;
     timeout(WITHIN, call.configure(&mut stream, config)).await.map_err(|_| Error::Timeout)??;
     emit(&events, Event::Ready).await?;
 
@@ -228,7 +236,7 @@ where
                 sleep(Duration::from_secs(1 << attempts)).await;
                 attempts += 1;
                 let attempt = async {
-                    let mut socket = timeout(WITHIN, open(call.id.clone())).await.map_err(|_| Error::Timeout)??;
+                    let mut socket = open(call.id.clone()).await?;
                     timeout(WITHIN, call.configure(&mut socket, config)).await.map_err(|_| Error::Timeout)??;
                     Ok(socket)
                 };
@@ -268,6 +276,14 @@ mod tests {
 
     type Peer = WebSocketStream<DuplexStream>;
     type Attempt = (Option<String>, Peer);
+
+    #[tokio::test(start_paused = true)]
+    async fn stalled_key_lookup_still_has_the_short_socket_deadline() {
+        let start = tokio::time::Instant::now();
+        let mut session = Session::start(Grok::with_key_resolver(Config::default(), std::future::pending));
+        assert_eq!(session.next().await, Err(Error::Timeout));
+        assert_eq!(start.elapsed(), WITHIN);
+    }
 
     struct Fake(Config, mpsc::UnboundedSender<Attempt>);
 

@@ -16,10 +16,12 @@ executable = "bin/portos-agent-worker"
 config_schema = "config.schema.json"
 [execution]
 startup_timeout_ms = 20000
-shutdown_timeout_ms = 5000
+# The process normally exits immediately. A token exchange that has already
+# reached xAI can take 30s and must persist the rotated grant before exit.
+shutdown_timeout_ms = 35000
 max_concurrent_requests = 8
 [permissions]
-# Only requested when opening a Grok voice session.
+# Only requested for Grok voice or delegate tasks using the API key.
 secrets = ["xai-api-key"]
 local_network = true
 # Not a desktop plugin for the [desktop]/[mcp] policy, so `portos mcp`

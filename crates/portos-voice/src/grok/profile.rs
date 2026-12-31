@@ -1,7 +1,7 @@
 //! Optional file-backed xAI grant for trusted hosts. Each profile has its own
 //! private directory. A grant can rotate tokens but never changes accounts.
 use super::{
-    Access, Config, Error, Event, Grok, Input, Provider,
+    Access, Config, Error, Event, Grok, Input, Provider, WITHIN,
     account::{self, Account},
     resume, validate_for_async,
 };
@@ -50,21 +50,17 @@ fn store_lock(private: &Path) -> Result<File, Error> {
 // rotation, even from different processes. Wait asynchronously for both
 // 30-second OAuth requests plus the write, then reload under the lock.
 // Account replacement and removal still use the non-waiting locks above.
-const ROTATION_WAIT: Duration = Duration::from_secs(65);
+const ROTATION_WAIT: Duration = account::REQUEST_TIMEOUT.saturating_mul(2).saturating_add(Duration::from_secs(5));
 
 async fn reader_lock(private: &Path) -> Result<File, Error> {
     let file = lock_file(private, "lock")?;
-    tokio::time::timeout(ROTATION_WAIT, async {
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(file),
-                Err(fs::TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(25)).await,
-                Err(fs::TryLockError::Error(_)) => return Err(Error::AccountStore),
-            }
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(fs::TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(25)).await,
+            Err(fs::TryLockError::Error(_)) => return Err(Error::AccountStore),
         }
-    })
-    .await
-    .map_err(|_| Error::Timeout)?
+    }
 }
 
 // Rotation under the same grant remains possible while a call is active.
@@ -122,6 +118,12 @@ pub fn account_set(private: &Path) -> bool {
 }
 
 async fn resolve(private: &Path, rejected: Option<&Account>) -> Result<Account, Error> {
+    // Bound the entire wait, whether we own the rotation or another
+    // process does. Dropping the waiter never discards a rotated grant.
+    tokio::time::timeout(ROTATION_WAIT, resolve_under_lock(private, rejected)).await.map_err(|_| Error::Timeout)?
+}
+
+async fn resolve_under_lock(private: &Path, rejected: Option<&Account>) -> Result<Account, Error> {
     let lock = reader_lock(private).await?;
     let current = load(private)?;
     if rejected.is_some_and(|old| old.id != current.id) {
@@ -131,10 +133,11 @@ async fn resolve(private: &Path, rejected: Option<&Account>) -> Result<Account, 
     if current.expires_at.saturating_sub(now) > 120 && rejected.is_none_or(|old| old.access_token != current.access_token) {
         return Ok(current);
     }
+    let token = account::refresh_endpoint(&current).await?;
     // A caller can close the window or hang up during an exchange. Once
     // started, let rotation finish and persist the new grant under the same
     // lock even if the waiting task (or its runtime) is dropped.
-    rotate(private.to_owned(), lock, async move { account::refresh(&current).await }).await
+    rotate(private.to_owned(), lock, async move { account::exchange_refresh(&current, token).await }).await
 }
 
 async fn rotate(
@@ -232,6 +235,14 @@ pub struct AccountVoice {
 }
 
 impl AccountVoice {
+    /// A normal shutdown should give an outstanding token exchange this
+    /// much time to finish, plus a margin for the atomic file replacement.
+    pub const EXCHANGE_TIMEOUT: Duration = account::REQUEST_TIMEOUT;
+
+    /// A resolution and handshake, once more on a 401, then session setup.
+    /// Hosts with their own startup watchdog should also allow for local IPC.
+    pub const READY_TIMEOUT: Duration = ROTATION_WAIT.saturating_add(WITHIN).saturating_mul(2).saturating_add(WITHIN);
+
     #[must_use]
     pub fn new(private: PathBuf, config: Config) -> Self {
         Self { private, config }
@@ -245,7 +256,7 @@ impl Provider for AccountVoice {
         Box::pin(resume::drive(config, inputs, events, |id| {
             grant.request(move |key| {
                 let id = id.clone();
-                async move { Grok::new(key, config.clone()).connect(id).await }
+                resume::open_socket(async move { Grok::new(key, config.clone()).connect(id).await })
             })
         }))
         .await
@@ -256,6 +267,50 @@ impl Provider for AccountVoice {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn account_setup_can_outlast_a_socket_timeout_without_opening_a_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = store_lock(dir.path()).unwrap();
+        let mut session = crate::Session::start(AccountVoice::new(dir.path().to_owned(), Config::default()));
+        // A concurrent exchange owns the lock. No credential is present so
+        // releasing the lock ends setup locally, without contacting xAI.
+        assert!(tokio::time::timeout(WITHIN * 2, session.next()).await.is_err());
+        drop(lock);
+        assert_eq!(session.next().await, Err(Error::SignInExpired));
+    }
+
+    #[tokio::test]
+    async fn rejected_socket_reloads_a_concurrent_rotation_and_retries_only_once() {
+        for rejected_again in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let old = Account {
+                id: "same".into(),
+                client_id: "test".into(),
+                access_token: "old".into(),
+                refresh_token: "offline fixture".into(),
+                expires_at: u64::MAX,
+            };
+            save(root, &old).unwrap();
+            let voice = CallGrant::open(root.to_owned()).unwrap();
+            let next = Account { access_token: "next".into(), ..old };
+            let attempts = std::cell::RefCell::new(Vec::new());
+            let result = voice
+                .request(|key| {
+                    if key == "old" {
+                        let _lock = store_lock(root).unwrap();
+                        persist(root, &next).unwrap();
+                    }
+                    let rejected = key == "old" || rejected_again;
+                    attempts.borrow_mut().push(key);
+                    std::future::ready(if rejected { Err(Error::Rejected) } else { Ok(()) })
+                })
+                .await;
+            assert_eq!(attempts.into_inner(), ["old", "next"]);
+            assert_eq!(result, if rejected_again { Err(Error::SignInExpired) } else { Ok(()) });
+        }
+    }
 
     #[tokio::test]
     async fn concurrent_callers_wait_for_rotation_and_reload_the_same_grant() {

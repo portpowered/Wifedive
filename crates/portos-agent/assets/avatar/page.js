@@ -244,7 +244,8 @@
     // them in time with its voice; the worker's transcript caption would
     // repeat them. Any other caption (a text reply) shows; an error's is the
     // error card's.
-    const text = notice || (state === "error" || (call && call.captioned && captionSpoken) ? null : caption);
+    const preparing = call?.preparing && state !== "error" ? "Connecting to Grok with your account…" : null;
+    const text = notice || preparing || (state === "error" || (call && call.captioned && captionSpoken) ? null : caption);
     if (text && bubble.textContent !== text) {
       bubble.textContent = text;
       bubble.scrollTop = 0;

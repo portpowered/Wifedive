@@ -18,6 +18,14 @@ fn local_paths(dir: &tempfile::TempDir) -> Paths {
     }
 }
 
+#[test]
+fn a_graceful_restart_leaves_time_to_save_an_in_flight_grant() {
+    let manifest: toml::Value = toml::from_str(include_str!("../../../plugin/plugin.toml")).unwrap();
+    let budget = u64::try_from(manifest["execution"]["shutdown_timeout_ms"].as_integer().unwrap()).unwrap();
+    let exchange = portos_voice::grok::profile::AccountVoice::EXCHANGE_TIMEOUT;
+    assert!(Duration::from_millis(budget) >= exchange + Duration::from_secs(5));
+}
+
 struct Local;
 
 impl Provider for Local {
@@ -292,6 +300,44 @@ async fn grok_delegate_text_session_scopes_tools_and_reuses_the_same_conversatio
     let (other, _) = h.start_session(Some("remote".into()), Origin::PortOs).await.unwrap();
     until(&droid, "remote result", |s| s.caption.as_deref() == Some("remote 1 local=false")).await;
     h.end_session(&other).await.unwrap();
+}
+
+struct Preparing(oneshot::Sender<()>);
+
+impl Provider for Preparing {
+    async fn run(self, _inputs: mpsc::Receiver<Input>, _events: mpsc::Sender<Output>) -> Result<(), Error> {
+        let _running = self.0;
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn slow_account_setup_reports_only_a_deadline_and_hangup_cancels_it() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = settings();
+        settings.voice = Voice::Grok;
+        settings.grok_auth = "account".into();
+        let (started, mut jobs) = mpsc::unbounded_channel();
+        let open: super::super::stream::Factory = Arc::new(move |_| {
+            let (running, cancelled) = oneshot::channel();
+            started.send(cancelled).unwrap();
+            Box::pin(async move { Ok((Session::start(Preparing(running)), None)) })
+        });
+        let droid = Droid::launch(settings, local_paths(&dir), None, Deadlines::default(), Some(open), None).await.unwrap();
+        let h = droid.handle();
+        let (id, _) = h.start_session(None, Origin::User).await.unwrap();
+        let (mut socket, _) = connect_async(address(&droid, &id)).await.unwrap();
+        let cancelled = jobs.recv().await.unwrap();
+        let status: Value = serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        let ready_ms = portos_voice::grok::profile::AccountVoice::READY_TIMEOUT.as_millis();
+        assert_eq!(status, json!({"type":"preparing","ready_ms":ready_ms}));
+        h.end_session(&id).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_secs(1), cancelled).await.unwrap().is_err());
+        assert_eq!(droid.status().state, "idle");
+    })
+    .await
+    .unwrap();
 }
 
 struct Terminal {
