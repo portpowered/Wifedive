@@ -252,6 +252,7 @@ fn save_droid(portos: &dyn Portos, changes: &Map<String, Value>) -> Result<(), V
                 | "GROK_SIGNIN_EXPIRED"
                 | "GROK_SIGNIN_DENIED"
                 | "GROK_ACCOUNT_STORE"
+                | "GROK_ACCOUNT_UNAVAILABLE"
                 | "GROK_UNREACHABLE") => Some(problem(reason, err["message"].as_str()?)),
                 _ => None,
             }

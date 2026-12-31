@@ -146,6 +146,12 @@ or the call ends.
 3. Pick a voice such as **Eve** or **Ara**, or enter a custom voice ID. Select a speech model and speed, set your instructions, and review the search and reconnect options. **Save** applies your choices to the next call.
 4. Click the microphone next to **Ask Grok** (or **Talk** if you chose a different delegate) and allow microphone access. Talk over a reply to interrupt it. Click **Stop**, end the call or ask Grok to hang up.
 
+A successful replacement of your current key or account takes effect when you
+verify it. Closing settings does not undo that replacement. To keep the saved
+configuration usable, Wifedive checks both your existing and proposed voice
+and agent access before replacing the credential. To switch to a more
+restricted key, first save settings that use only its capabilities.
+
 Grok receives the microphone audio, typed prompts, voice instructions and tool results directly over an encrypted connection. It can use web and X search by default. xAI may charge for calls and searches. Grok hangs up after 20 seconds of quiet by default. Turning on resumption lets xAI keep conversation context for up to 30 minutes. If the connection drops during a call, Port OS tries up to five times to resume it when a conversation ID is available. Ending a call or switching providers discards that ID.
 
 **Background agent** defaults to **Same as voice**. Grok Voice delegates tasks
@@ -160,7 +166,17 @@ keeps its selected provider even if its network connection drops.
 access explicitly. This affects every local Port OS MCP client. It does
 not turn on remote control. On Mac use bundle IDs such as `com.apple.TextEdit`.
 On Windows use executable names such as `notepad.exe`. Check the status
-after granting native screen capture and input permissions. **Grok camera**
+after granting native screen capture and input permissions.
+
+If macOS needs permissions, choose **Open Accessibility** or **Open Screen
+Recording** in **Computer access**. Look for Wifedive or the Port OS helper
+in the list. To add the helper manually, choose **Show helper in Finder**
+and drag `portos-mac-backend` to the permission list. Port OS checks
+that the installed helper matches the bundled copy before revealing it.
+Restart if macOS asks, then choose **Check again**. These shortcuts never
+grant access on your behalf.
+
+**Grok camera**
 is separate and off by default. During a Grok Voice call, the camera opens
 only for a requested snapshot and closes after capture. App-window images, requested camera images
 and tool output can reach xAI when permitted. A session started by a
@@ -322,12 +338,12 @@ Talk over the droid to interrupt it. When the realtime model cuts its reply off,
 
 ### The camera
 
-With `camera = true`, the droid can see you during a voice call (`voice = "live"` or `"realtime"`; with `voice = "off"`, `"grok"` or `"wifedive"` the camera stays off and the droid logs why). The camera light is on while a call is open. With `camera = false` (the default) the camera is never opened. If you deny the camera, or the computer has none, the call goes on with voice only and the window shows "Camera blocked".
+With a ChatGPT agent, `camera = true` opens the camera for GPT Live and GPT Realtime calls. The camera light stays on during the call. If you deny access, the call continues with voice only. A Grok agent uses the separate `grok_camera` setting. [Grok Voice](#grok-voice) opens the camera only for a requested snapshot. GPT Live with a Grok agent keeps the camera open during the call when that setting is on. Both settings start off. Text-only and Skydive sessions leave the droid's camera off.
 
 - **Ask it what it sees.** During a call the droid's Codex brain has a `camera` tool. Ask "what colour is this?" or "what am I holding?" and the voice hands the question to the brain, which calls the tool: the window takes one still frame, a JPEG of at most 640 px and 64 KiB, and gives it to that turn. This works with the stock Codex on GPT-Live (`live`), which cannot take images itself: the droid starts the call telling GPT-Live that it has no vision and must hand every such question to the brain, and that until the answer comes it may say only that it is looking. The answer takes about 10 seconds. With no window open, or no camera, the tool answers with a typed error ([`NO_AVATAR_PAGE`](../reference/errors.md#no_avatar_page), [`NO_CAMERA`](../reference/errors.md#no_camera), [`CAMERA_TIMEOUT`](../reference/errors.md#camera_timeout)) and the droid says it cannot see. The tool is there only for the call's turns, not for text requests.
 - **On the Realtime API (`realtime`)** the realtime model also gets a frame each time you start speaking (at most once every 3 seconds), a JPEG that fits one message of the call's data channel, labelled as context, not a request. Only the two newest frames stay in the conversation; older ones are deleted from it.
 
-Frames are kept in memory only: they are not stored or logged, on this computer or by the droid, and nothing is recorded between turns. To turn the camera on, use the setup window's switch or add `camera = true` under `[config]` in the droid's instance ([settings](#5-settings)); the next call uses it.
+The droid keeps frames in memory only and records nothing between turns. To turn on camera access, use the switch for your agent in [Droid settings](#5-settings). The next call uses it.
 
 ### Gestures
 

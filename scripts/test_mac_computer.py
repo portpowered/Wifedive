@@ -1,4 +1,5 @@
 """Opt-in native input smoke. Create and observe only a throwaway AppKit window."""
+from contextlib import contextmanager
 import json
 import pathlib
 import plistlib
@@ -48,6 +49,12 @@ def smoke(client, fixture):
 
     status = rpc("status")
     assert status["input-control-permission"] == status["screen-capture-permission"] == "granted", status
+    sid = exercise(rpc, fixture)
+    rpc("end-session", sessionId=sid)
+    print("macOS app restrictions, window capture, typing and click passed")
+
+
+def exercise(rpc, fixture):
     sid = rpc("start-session")["sessionId"]
     # Resolve names and browsers, then enforce the session before dispatch.
     # No application is opened and the URL never leaves the machine.
@@ -77,11 +84,11 @@ def smoke(client, fixture):
     if not select.select([fixture.stdout], [], [], 5)[0]:
         raise RuntimeError("the test button did not receive the click")
     assert fixture.stdout.readline().strip() == "click verified"
-    rpc("end-session", sessionId=sid)
-    print("macOS app restrictions, window capture, typing and click passed")
+    return sid
 
 
-def main():
+@contextmanager
+def temporary_window():
     with tempfile.TemporaryDirectory() as temp:
         contents = pathlib.Path(temp, "Fixture.app", "Contents")
         exe = contents / "MacOS" / "Fixture"
@@ -94,14 +101,19 @@ def main():
         subprocess.run(["codesign", "--force", "--sign", "-", str(contents.parent)], check=True)
         with subprocess.Popen([str(exe)], stdout=subprocess.PIPE, text=True) as fixture:
             try:
-                with subprocess.Popen([sys.argv[1] if len(sys.argv) > 1 else "wifedive", "computer-use", "--app-id", APP_ID],
-                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
-                    try:
-                        smoke(client, fixture)
-                    finally:
-                        client.stdin.close()
+                yield fixture
             finally:
                 fixture.terminate()
+
+
+def main():
+    with temporary_window() as fixture:
+        with subprocess.Popen([sys.argv[1] if len(sys.argv) > 1 else "wifedive", "computer-use", "--app-id", APP_ID],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as client:
+            try:
+                smoke(client, fixture)
+            finally:
+                client.stdin.close()
 
 
 if __name__ == "__main__":

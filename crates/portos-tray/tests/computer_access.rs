@@ -55,7 +55,12 @@ fn answer(page: &mut Cdp, expected: &[&str], state: &Value) {
     let command = Command::parse(&message.to_string()).unwrap();
     assert!(matches!(command, Command::ComputerAccess(_)));
     if let Command::ComputerAccess(action) = command {
-        let result = computer::run(&Cli(expected, state.clone()), &action);
+        let mut opened = None;
+        let result = computer::run(&Cli(expected, state.clone()), &action, |destination, _| {
+            opened = Some(destination);
+            false
+        });
+        assert_eq!(opened, None);
         page.eval(&format!("window.portosSettings({result})")).unwrap();
     }
 }
@@ -70,6 +75,44 @@ fn page_cannot_grant_implicitly_or_supply_arbitrary_cli_arguments() {
         let message = json!({"cmd":"computer-access","action":"allow","confirmed":true,"apps":apps});
         assert_eq!(Command::parse(&message.to_string()), None);
     }
+}
+
+#[test]
+fn privacy_links_are_fixed_and_require_current_missing_permissions() {
+    use computer::Privacy::{Accessibility, RevealHelper, ScreenRecording};
+    let mut state = json!({
+        "platform":"macos", "instance":"local", "mcpEnabled":true, "enabled":true, "ready":false,
+        "inputPermission":"denied", "capturePermission":"denied"
+    });
+    for (name, dest) in [("accessibility", Accessibility), ("screen-recording", ScreenRecording), ("reveal-helper", RevealHelper)] {
+        let mut message = json!({"cmd":"computer-access", "action":name});
+        let Some(Command::ComputerAccess(action)) = Command::parse(&message.to_string()) else { panic!("unrecognized privacy link") };
+        let mut opened = None;
+        let result = computer::run(&Cli(&[], state.clone()), &action, |what, id| {
+            assert_eq!(id, "local");
+            opened = Some(what);
+            true
+        });
+        assert_eq!(opened, Some(dest));
+        assert_eq!(result["computerAccess"], state);
+        let failed = computer::run(&Cli(&[], state.clone()), &action, |_, _| false);
+        assert!(failed["computerAccess"]["openError"].is_string());
+        for (key, value) in
+            [("problem", json!("stale")), ("platform", json!("windows")), ("enabled", json!(false)), ("instance", Value::Null)]
+        {
+            let mut stale = state.clone();
+            stale[key] = value;
+            let result = computer::run(&Cli(&[], stale.clone()), &action, |_, _| panic!("stale status"));
+            assert_eq!(result["computerAccess"]["enabled"], stale["enabled"]);
+        }
+        message["path"] = json!("/tmp/other");
+        assert_eq!(Command::parse(&message.to_string()), None);
+    }
+    state["inputPermission"] = json!("granted");
+    let result = computer::run(&Cli(&[], state.clone()), &computer::Action::Open(Accessibility), |_, _| panic!("already granted"));
+    assert_eq!(result["computerAccess"], state);
+    let unknown = json!({"cmd":"computer-access", "action":"https://example.com"});
+    assert_eq!(Command::parse(&unknown.to_string()), None);
 }
 
 #[test]
@@ -95,6 +138,7 @@ fn computer_access_requires_fresh_consent_for_the_exact_selection() {
     page.eval("pick('access').open = true").unwrap();
     answer(&mut page, &[], &state);
     assert_eq!(page.eval("pick('apps').querySelectorAll('input:checked').length").unwrap(), 0);
+    assert_eq!(page.eval("pick('privacy').hidden").unwrap(), true);
     assert_eq!(page.eval("pick('apps').querySelector('input').click(); pick('apply').disabled").unwrap(), true);
     assert_eq!(page.eval("pick('consent').click(); pick('apply').disabled").unwrap(), false);
     assert_eq!(page.eval("extra('*'); pick('consent').checked || !pick('apply').disabled").unwrap(), false);
@@ -103,6 +147,7 @@ fn computer_access_requires_fresh_consent_for_the_exact_selection() {
     state["enabled"] = json!(true);
     state["mcpEnabled"] = json!(true);
     state["mcpInstance"] = json!("computer-use");
+    state["instance"] = json!("computer-use");
     state["allowedApps"] = json!(["com.apple.TextEdit", "com.example.Demo"]);
     state["ready"] = json!(false);
     state["inputPermission"] = json!("denied");
@@ -110,6 +155,23 @@ fn computer_access_requires_fresh_consent_for_the_exact_selection() {
     assert_eq!(page.eval("pick('status').textContent.includes('Accessibility')").unwrap(), true);
     assert_eq!(page.eval("pick('advanced').open && pick('extra').value === 'com.example.Demo' && !pick('consent').checked").unwrap(), true);
     assert_eq!(browser::type_scale_problems(&mut page, ""), Vec::<String>::new());
+    assert_eq!(page.eval("!pick('privacy').hidden && !pick('accessibility').hidden && pick('screen-recording').hidden").unwrap(), true);
+    page.eval("pick('accessibility').click(); pick('reveal-helper').click()").unwrap();
+    assert_eq!(page.eval("access.splice(0)").unwrap(), json!([{"cmd":"computer-access","action":"accessibility"}]));
+    assert_eq!(page.eval("pick('refresh').disabled && pick('accessibility').disabled").unwrap(), true);
+    state["inputPermission"] = json!("granted");
+    state["capturePermission"] = json!("denied");
+    page.eval(&format!("window.portosSettings({{computerAccess:{state}}})")).unwrap();
+    assert_eq!(
+        page.eval("pick('accessibility').hidden && !pick('screen-recording').hidden && !pick('reveal-helper').disabled").unwrap(),
+        true
+    );
+    page.eval("pick('reveal-helper').click()").unwrap();
+    assert_eq!(page.eval("access.splice(0)").unwrap(), json!([{"cmd":"computer-access","action":"reveal-helper"}]));
+    state["capturePermission"] = json!("granted");
+    state["ready"] = json!(true);
+    page.eval(&format!("window.portosSettings({{computerAccess:{state}}})")).unwrap();
+    assert_eq!(page.eval("pick('privacy').hidden && pick('reveal-helper').disabled").unwrap(), true);
     state["savedMcpEnabled"] = json!(false);
     state["problem"] = json!("MCP desktop control is still on in the daemon.");
     page.eval("pick('refresh').click()").unwrap();

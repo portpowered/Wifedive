@@ -174,13 +174,14 @@
   #computer-access:not([open]) > :not(summary), #computer-access p:empty { display: none; }
   #computer-access p { margin: 0 0 var(--space-3); }
   #computer-access fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
-  #computer-access .check, #computer-actions { display: flex; gap: var(--space-2); align-items: center; }
+  #computer-access .check, #computer-actions, #computer-privacy-actions { display: flex; gap: var(--space-2); align-items: center; }
   #computer-access .check { padding: var(--space-1) 0; cursor: pointer; }
   #computer-access .check input { flex-shrink: 0; margin: 0; }
   #computer-apps { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--space-1); }
   #computer-advanced summary, #computer-advanced label { font: var(--type-caption); }
   #computer-extra { min-height: 64px; margin: var(--space-1) 0; }
-  #computer-actions { flex-wrap: wrap; margin-top: var(--space-3); }
+  #computer-actions, #computer-privacy-actions { flex-wrap: wrap; margin-top: var(--space-3); }
+  #computer-privacy { margin-bottom: var(--space-3); }
   /* The call shortcut: its keys as keycaps on a button that records the next combination. */
   button.keys { width: 132px; height: var(--control-height); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); padding: 0 var(--space-3); white-space: nowrap; }
   #wd-hotkey-off { height: var(--control-height); }
@@ -482,6 +483,14 @@
     <details id="computer-access">
       <summary>Choose apps for Grok and Codex</summary>
       <p id="computer-status" role="status"></p>
+      <div id="computer-privacy" hidden>
+        <div id="computer-privacy-actions">
+          <button type="button" id="computer-accessibility">Open Accessibility</button>
+          <button type="button" id="computer-screen-recording">Open Screen Recording</button>
+          <button type="button" id="computer-reveal-helper" class="link">Show helper in Finder</button>
+        </div>
+        <p class="help">Look for Wifedive or the Port OS helper. If you need to add the helper, drag portos-mac-backend from Finder into the permission list. Restart the app if macOS asks, then choose Check again.</p>
+      </div>
       <p class="help">Grok and Codex can send window images and app content to their providers. Other local MCP clients can use the same apps. This is separate from Wifedive’s display permission.</p>
       <p id="computer-broad" class="help" hidden>This profile also allows other desktop plugins through MCP. Turning off access disables them for every local MCP client.</p>
       <fieldset id="computer-picks" disabled>

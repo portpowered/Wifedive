@@ -8,6 +8,7 @@
     windows: [["Notepad", "notepad.exe"], ["Edge", "msedge.exe"], ["Chrome", "chrome.exe"], ["File Explorer", "explorer.exe"]],
     linux: [["Text Editor", "gedit"], ["Firefox", "firefox"], ["Chrome", "chrome"], ["Files", "nautilus"]],
   };
+  const privacy = ["accessibility", "screen-recording", "reveal-helper"];
   let current = null;
   let pending = false;
 
@@ -21,6 +22,11 @@
   function update() {
     el("picks").disabled = pending || !current?.desktopEnabled || !current?.bundled || !!current.problem;
     el("refresh").disabled = pending;
+    const mac = current?.platform === "macos" && current.enabled && current.mcpEnabled && current.ready === false && !current.problem;
+    el("accessibility").hidden = !mac || current.inputPermission !== "denied";
+    el("screen-recording").hidden = !mac || current.capturePermission !== "denied";
+    el("privacy").hidden = el("accessibility").hidden && el("screen-recording").hidden;
+    for (const id of privacy) el(id).disabled = pending || el("privacy").hidden || el(id).hidden;
     el("off").hidden = !current?.mcpEnabled && !current?.savedMcpEnabled;
     el("off").disabled = pending;
     const apps = selection();
@@ -36,11 +42,11 @@
       if (el("apply").disabled) return;
       message.apps = selection();
     }
-    if (action !== "status") message.confirmed = true;
+    if (action === "allow" || action === "off") message.confirmed = true;
     pending = true;
     el("consent").checked = false;
     el("error").textContent = "";
-    el("status").textContent = action === "status" ? "Checking access…" : "Applying permissions…";
+    el("status").textContent = message.confirmed ? "Applying permissions…" : "Checking access…";
     update();
     window.ipc.postMessage(JSON.stringify(message));
   }
@@ -59,13 +65,14 @@
       const missing = [];
       if (state.capturePermission === "denied") missing.push("Screen Recording");
       if (state.inputPermission === "denied") missing.push("Accessibility");
-      if (missing.length) return "Allow " + missing.join(" and ") + " for the Port OS helper in System Settings → Privacy & Security. Then check again.";
+      if (missing.length) return "Allow " + missing.join(" and ") + " in System Settings → Privacy & Security.";
     }
     return "Access is on. Check that the computer-use worker and an interactive desktop are available.";
   }
 
   function receive(state) {
     pending = false;
+    el("error").textContent = state.openError || "";
     if (state.error) {
       el("error").textContent = state.error;
       el("status").textContent = "Check access again to see the current permissions.";
@@ -102,5 +109,6 @@
   for (const [button, action] of [["apply", "allow"], ["off", "off"], ["refresh", "status"]]) {
     el(button).addEventListener("click", () => send(action));
   }
+  for (const id of privacy) el(id).addEventListener("click", () => send(id));
   window.PortosComputerAccess = { receive };
 })();
