@@ -31,43 +31,33 @@ async fn connect() -> (Child, Engine<RemoteBackend>) {
     (child, engine)
 }
 
-fn target() -> Value {
-    json!({"appId": FIXTURE_APP, "windowId": "win-1"})
-}
-
 async fn session(e: &Engine<RemoteBackend>) -> String {
     e.computer_use("start-session", &json!({})).await.unwrap()["sessionId"].as_str().unwrap().to_owned()
 }
 
 async fn observe(e: &Engine<RemoteBackend>, sid: &str) -> Value {
-    e.computer_use("observe", &json!({"sessionId": sid, "target": target()})).await.unwrap()
+    e.computer_use("observe", &json!({"sessionId": sid, "windowId": "win-1"})).await.unwrap()["observation"].clone()
 }
 
-fn element<'a>(observation: &'a Value, prefix: &str) -> &'a Value {
-    observation["elements"].as_array().unwrap().iter().find(|el| el["name"].as_str().unwrap().starts_with(prefix)).unwrap()
+fn list(sid: &str, o: &Value, actions: Value) -> Value {
+    json!({"sessionId": sid, "observationId": o["observationId"], "actions": actions})
 }
 
 #[tokio::test]
 async fn the_engine_runs_observe_act_observe_through_a_helper_process() {
     let (_child, e) = connect().await;
     let sid = session(&e).await;
-    let apps = e.computer_use("list-applications", &json!({"sessionId": sid})).await.unwrap();
-    assert_eq!(apps["applications"].as_array().unwrap().len(), 1, "policy runs in the engine, not the helper");
+    let listed = e.computer_use("list-windows", &json!({"sessionId": sid})).await.unwrap();
+    assert_eq!(listed["windows"].as_array().unwrap().len(), 1, "policy runs in the engine, not the helper");
 
     let o1 = observe(&e, &sid).await;
     assert_eq!(o1["image"]["mimeType"], "image/png");
-    let obs = &o1["observationId"];
-    let button = element(&o1, "Increment")["elementId"].clone();
-    let r = e.computer_use("click", &json!({"sessionId": sid, "observationId": obs, "target": target(), "elementId": button})).await;
-    assert_eq!(r.unwrap()["status"], "executed");
-
-    let field = json!({"x": 20, "y": 60});
-    e.computer_use("click", &json!({"sessionId": sid, "observationId": obs, "target": target(), "position": field})).await.unwrap();
-    e.computer_use("type-text", &json!({"sessionId": sid, "observationId": obs, "target": target(), "text": "hi"})).await.unwrap();
+    let field = json!([{"type": "CLICK", "position": {"x": 20, "y": 60}}, {"type": "TYPE_TEXT", "text": "hi"}]);
+    let r = e.computer_use("perform-actions", &list(&sid, &o1, field)).await.unwrap();
+    assert_eq!((&r["outcome"], &r["completedActions"]), (&json!("COMPLETED"), &json!(2)));
 
     // The helper's state, seen only through the next observation.
     let o2 = observe(&e, &sid).await;
-    assert_eq!(element(&o2, "Name")["name"], "Name: hi");
     assert_ne!(o1["image"]["data"], o2["image"]["data"], "the screenshot shows the new state");
 }
 
@@ -91,15 +81,12 @@ async fn a_dead_helper_makes_the_computer_unavailable_and_ends_its_sessions() {
     }
     assert_eq!(e.attributes()["session-state"], "unavailable");
 
-    let pos = json!({"x": 20, "y": 20});
-    let err = e
-        .computer_use("click", &json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "position": pos}))
-        .await
-        .unwrap_err();
+    let click = json!([{"type": "CLICK", "position": {"x": 20, "y": 20}}]);
+    let err = e.computer_use("perform-actions", &list(&sid, &o, click)).await.unwrap_err();
     assert_eq!((err.code, reason(&err)), (error_codes::UNAVAILABLE, "SESSION_UNAVAILABLE"), "{err:?}");
     let err = e.computer_use("start-session", &json!({})).await.unwrap_err();
     assert_eq!(err.code, error_codes::UNAVAILABLE, "{err:?}");
-    let err = e.computer_use("observe", &json!({"sessionId": sid, "target": target()})).await.unwrap_err();
+    let err = e.computer_use("observe", &json!({"sessionId": sid, "windowId": "win-1"})).await.unwrap_err();
     assert_eq!(err.code, error_codes::UNAVAILABLE, "{err:?}");
 }
 
@@ -139,7 +126,7 @@ async fn the_helper_serves_the_native_backend() {
     let remote = tokio::time::timeout(DEADLINE, RemoteBackend::connect_streams(r, w)).await.expect("hello in time");
     let remote = remote.expect("the helper says hello");
     assert_eq!(remote.capabilities().kind, "native");
-    assert!(!remote.capabilities().operations.iter().any(|o| o == "set-element-value"));
+    assert!(!remote.capabilities().operations.iter().any(|o| o == "click"));
     remote.close().await;
     let status = tokio::time::timeout(DEADLINE, child.wait()).await.expect("helper exits on EOF").unwrap();
     assert_eq!(status.code(), Some(0));
@@ -178,9 +165,8 @@ async fn a_helper_process_registers_with_the_broker_and_serves_the_attached_work
     let e = Engine::new(remote.clone(), Settings::from_config(&json!({"backend": "fake", "allowed_apps": [FIXTURE_APP]})).unwrap());
     let sid = session(&e).await;
     let o = observe(&e, &sid).await;
-    let button = element(&o, "Increment")["elementId"].clone();
-    let click = json!({"sessionId": sid, "observationId": o["observationId"], "target": target(), "elementId": button});
-    assert_eq!(e.computer_use("click", &click).await.unwrap()["status"], "executed");
+    let click = json!([{"type": "CLICK", "position": {"x": 20, "y": 20}}]);
+    assert_eq!(e.computer_use("perform-actions", &list(&sid, &o, click)).await.unwrap()["outcome"], "COMPLETED");
 
     // Single-use: the worker hanging up ends the helper's link, and the helper exits.
     remote.close().await;

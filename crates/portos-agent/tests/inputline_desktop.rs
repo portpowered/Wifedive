@@ -121,7 +121,7 @@ impl Droid {
 
     fn click(&self, x: f64, y: f64) {
         let (x, y) = self.at(x, y);
-        desktop::click(x, y, Button::Left, 1).unwrap();
+        desktop::click(Some((x, y)), Button::Left, 1).unwrap();
     }
 
     /// A click in the input line's field, then the keyboard on the droid.

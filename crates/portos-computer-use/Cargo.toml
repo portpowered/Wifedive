@@ -16,6 +16,8 @@ name = "portos-computer-use-helper"
 path = "src/bin/helper.rs"
 
 [dependencies]
+# The key names every backend reads.
+portos-desktop-contract.workspace = true
 portos-domain.workspace = true
 portos-jsonrpc.workspace = true
 portos-plugin-sdk.workspace = true
@@ -29,7 +31,6 @@ portos-ipc-security.workspace = true
 portos-windows-desktop.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-portos-desktop-contract.workspace = true
 portos-linux-desktop.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

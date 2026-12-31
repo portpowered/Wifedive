@@ -46,11 +46,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
 
+mod activity;
 mod job;
 mod keyboard;
 mod send_input;
 mod tree;
 mod typing;
+pub use activity::ActivityMonitor;
 pub use job::ChildJob;
 pub use keyboard::*;
 pub use send_input::*;

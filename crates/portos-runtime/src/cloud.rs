@@ -32,6 +32,9 @@ impl portos_plugin_host::EventPublisher for RuntimeEvents {
     }
 }
 
+/// The interfaces whose answers carry pictures.
+const INLINE_MEDIA: [&str; 2] = ["snapshot", "computer-use"];
+
 /// [`portos_cloud::LocalDispatch`] for a [`Runtime`].
 #[derive(Clone)]
 pub struct CloudDispatch(pub Arc<Runtime>);
@@ -42,7 +45,7 @@ impl portos_cloud::LocalDispatch for CloudDispatch {
     /// command's interface in a `state` list (`interface/attribute` names
     /// and values), read from the worker after the command, which Port OS
     /// Cloud takes as the reply.
-    async fn dispatch(&self, route: &str, message: &str, body: Value) -> Result<Value, RpcError> {
+    async fn dispatch(&self, route: &str, message: &str, mut body: Value) -> Result<Value, RpcError> {
         // The cloud addresses routes by the ID they were declared with only:
         // a display name or native ID could match a different route after a
         // local edit.
@@ -56,6 +59,14 @@ impl portos_cloud::LocalDispatch for CloudDispatch {
             .ok_or_else(|| RpcError::new(error_codes::NOT_FOUND, format!("no route with the ID {route:?}")))?;
         let message = MessageRef::parse(message).map_err(|e| RpcError::invalid_params(e.to_string()))?;
         let interface = message.namespace.clone();
+        // Pictures go up inline, and Port OS Cloud turns them into what the
+        // caller asked for: a URL of this computer's own media store would
+        // mean nothing there.
+        if interface.strip_prefix(CAPABILITY_PREFIX).is_some_and(|i| INLINE_MEDIA.contains(&i))
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.remove("responseFormat");
+        }
         let report = self.0.dispatch(&local, message, body, Origin::Cloud, None).await?;
         let mut value = serde_json::to_value(&report).map_err(|e| RpcError::internal(e.to_string()))?;
         if report.response.is_none() {
@@ -437,7 +448,7 @@ struct Profile {
 }
 
 const PROFILES: [Profile; 3] = [
-    Profile { id: "computer", types: &["COMPUTER", "LAPTOP"], interfaces: &["snapshot", "rtc-session", "connectivity"] },
+    Profile { id: "computer", types: &["COMPUTER", "LAPTOP"], interfaces: &["snapshot", "computer-use", "rtc-session", "connectivity"] },
     Profile {
         id: "media",
         types: &["SPEAKER", "TELEVISION", "STREAMING_DEVICE", "MUSIC_SYSTEM", "SCREEN"],

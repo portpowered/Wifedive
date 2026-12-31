@@ -2,7 +2,7 @@
 //! and open operation. A display grant never accepts a URL or command line.
 use std::sync::{Mutex, PoisonError};
 
-use super::{ComputerBackend, Engine, MAX_APP_NAME, MAX_URL, RpcError, Value, backend_error, error_codes, fail, json};
+use super::{ComputerBackend, Core, MAX_APP_NAME, MAX_URL, RpcError, Value, backend_error, error_codes, fail, json};
 use crate::backend::{AppRef, BackendErrorKind};
 use crate::grant::DisplayGrant;
 
@@ -50,12 +50,12 @@ fn check_url(url: &str) -> Result<(), RpcError> {
     }
 }
 
-impl<B: ComputerBackend> Engine<B> {
+impl<B: ComputerBackend> Core<B> {
     /// `open`: an installed application by name (`app`), a web page in the
     /// default browser (`url`), or a page in a named browser (both). The
     /// backend says which application that is; the session must allow it.
     pub(super) async fn open(&self, body: &Value) -> Result<Value, RpcError> {
-        let (sid, s) = self.session(body).await?;
+        let (_, s) = self.session(body).await?;
         let name = optional_str(body, "app")?;
         let url = optional_str(body, "url")?;
         if name.is_none() && url.is_none() {
@@ -77,11 +77,7 @@ impl<B: ComputerBackend> Engine<B> {
         }
         let _writer = self.input.lock().await;
         open(&self.backend, &app, url).await?;
-        let mut out = json!({"sessionId": sid, "appId": app.app_id, "name": app.name, "status": "executed"});
-        if let Some(url) = url {
-            out["url"] = json!(url);
-        }
-        Ok(out)
+        Ok(json!({"appId": app.app_id, "appName": app.name}))
     }
 }
 

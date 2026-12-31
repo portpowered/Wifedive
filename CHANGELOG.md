@@ -8,6 +8,13 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Added
 
+- **Computer use: lists of actions.** `computer-use/perform-actions` does up to 50 mouse and keyboard actions in order
+  in an observed window: clicks, double clicks, held clicks, button and key down and up, timed moves and drags,
+  scrolling, key presses, text and pauses. `observeAfter` returns the window once it has settled, and `keepHeldMs`
+  leaves input down for the next list. The answer says how many actions were done and why a list ended early. See
+  [the actions](docs/how-it-works/computer-use.md#the-actions).
+- `computer-use/stop-actions` stops a running list at once, and so does `end-session`: neither waits behind it any more.
+- Computer use on macOS opens applications by name or bundle ID, and web pages, with `open`.
 - `wifedive stream` serves a Ring camera's live picture as an HLS stream on the local network, for a player that takes
   no WebRTC, such as a Chromecast. It opens a port on this computer while it runs, plain HTTP, answers only the one
   address given with `--to`, and stops after an hour at most. `--max-size` scales the
@@ -96,6 +103,12 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Changed
 
+- **Computer use: one interface for input (breaking for development builds).** `perform-actions` replaces `click`,
+  `move-pointer`, `drag`, `scroll`, `type-text`, `press-key` and `wait`, which are refused with
+  `UNSUPPORTED_OPERATION`. `list-applications`, `launch-application` (use `open`), `perform-element-action`,
+  `set-element-value` and accessibility elements are gone. `observe` and `focus-window` take a `windowId` instead of a
+  `target`, and `observe` answers with an `observation`. The helper protocol is version 3, so the worker and helper must
+  be of the same version.
 - The desktop panel (`wifedive run`) has the MIDI tab of a droid in the place of its piano: drums, the sound macros of
   the session, patterns and two octaves of keys, on this computer, the camera or both. A beat goes on only on the
   camera; this computer plays a pattern once, up to 10 s. Its pads do not move a device. They are kept in the
@@ -146,6 +159,11 @@ Each release also calls out every change to permissions, data retention, network
 
 ### Security and privacy
 
+- **Computer use stops when you use the computer.** While a session is open, Port OS watches for your own mouse and
+  keyboard, and keeps only when they were last used. Using them stops a running list of actions, and a new one waits
+  until you have been still for 1.5 seconds.
+- **Computer use is offered to Port OS Cloud** when its instance is published. As before, nothing is accepted from
+  there unless `[device_client] enabled`, the publication and `[desktop] remote_control` are all on.
 - `wifedive stream` opens a port on the local network while it runs, and sends a camera's picture over it as plain,
   unencrypted HTTP. It answers only the one address you name, on a path with a random part. The Google Cast plugin
   still refuses plain HTTP unless `allow_local_http` is set.

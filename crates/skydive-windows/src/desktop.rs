@@ -163,7 +163,7 @@ impl InputSink for DesktopInput {
     fn wheel(&mut self, dx: i32, dy: i32) -> Result<(), InputError> {
         let (x, y) = self.here();
         // The facade's `dy` positive scrolls up; Windows' lines positive scroll down.
-        win::wheel(x, y, place::notches(dx), place::notches(dy).saturating_neg()).map_err(|e| refused(&e))
+        win::wheel(Some((x, y)), place::notches(dx), place::notches(dy).saturating_neg()).map_err(|e| refused(&e))
     }
 
     fn key(&mut self, key: Key, down: bool) -> Result<(), InputError> {
