@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use droid_model::{
     AudioIn, Button, CallSetup, EndKind, Ended, Frame, Frames, GptLiveModel, InputError, InputSink, Key, Model, ModelCall, ModelError,
-    PacketPath, PlaceCall, PlacedCall, Size, Stop, Timing, UdpPath,
+    PacketPath, PlaceCall, PlacedCall, Size, Stop, Timing, Tokens, UdpPath, Usage,
 };
 use portos_testkit::gpt_live::{Answer, ENDS_AT, FakeLive, Heard};
 use serde_json::json;
@@ -418,6 +418,30 @@ fn a_visitor_who_answers_ends_the_greeting() {
     });
     assert!(finished.elapsed() > TIMING.echo / 2, "asked after {:?}", finished.elapsed());
     call.end();
+}
+
+#[test]
+fn usage_is_the_last_total_and_each_response_once_also_after_the_call() {
+    let rig = Rig::new();
+    let call = rig.start();
+    assert_eq!(rig.model.usage(), Usage::default(), "not known yet");
+    let used = |seconds: u64| json!({"type": "session.usage.updated", "usage": {"seconds": seconds}});
+    let voice = |seconds| Some(Duration::from_secs(seconds));
+    rig.live.send(used(15));
+    rig.live.send(used(21));
+    rig.live.wait_for("the newest total", |_| rig.model.usage().voice == voice(21));
+    let response = |id: &str| {
+        let usage = json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60}, "output_tokens": 7});
+        json!({"type": "response.completed", "response": {"id": id, "usage": usage}})
+    };
+    for id in ["resp_1", "resp_1", "resp_2"] {
+        rig.live.send_nested(&response(id));
+    }
+    let tokens = |times: u64| Some(Tokens { input: 40 * times, cached_input: 60 * times, output: 7 * times });
+    rig.live.wait_for("both responses", |_| rig.model.usage().thinking == tokens(2));
+    rig.live.set_billed(24);
+    call.end();
+    assert_eq!(rig.model.usage(), Usage { voice: voice(24), thinking: tokens(2) }, "the service's last word");
 }
 
 #[test]

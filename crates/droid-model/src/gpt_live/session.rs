@@ -15,12 +15,47 @@ use super::gate::Gate;
 use super::{Timing, lock};
 use crate::greeting::{Greeting, Verdict};
 use crate::microphone::Microphone;
-use crate::{CallSetup, CallState, EndKind, Ended, ModelError, OnEndCall, Speaker, Stop};
+use crate::{CallSetup, CallState, EndKind, Ended, ModelError, OnEndCall, Speaker, Stop, Tokens, Usage};
 
 /// How often the call looks at everything when the service says nothing.
 const TICK: Duration = Duration::from_millis(5);
 /// The level (RMS) from which sound is a voice. The track carries silence too, with a little noise.
 const VOICE: f64 = 200.0;
+
+/// What the calls of one model have used, which outlives them.
+#[derive(Default)]
+pub(super) struct Meter {
+    /// Of the calls before this one.
+    before: Usage,
+    usage: Usage,
+    /// Responses already counted.
+    counted: HashSet<String>,
+}
+
+impl Meter {
+    pub(super) fn usage(&self) -> Usage {
+        self.usage
+    }
+
+    fn next_call(&mut self) {
+        self.before = self.usage;
+    }
+
+    /// The running total of this call. It never goes back.
+    fn talked(&mut self, total: Duration) {
+        let total = self.before.voice.unwrap_or_default() + total;
+        self.usage.voice = self.usage.voice.max(Some(total));
+    }
+
+    fn thought(&mut self, response: String, tokens: Tokens) {
+        if self.counted.insert(response) {
+            let sum = self.usage.thinking.get_or_insert_default();
+            sum.input += tokens.input;
+            sum.cached_input += tokens.cached_input;
+            sum.output += tokens.output;
+        }
+    }
+}
 
 /// What the call's thread shares with the call.
 pub(super) struct Shared {
@@ -28,12 +63,14 @@ pub(super) struct Shared {
     stop: AtomicBool,
     /// The model has hung up, or the call has ended.
     over: AtomicBool,
+    meter: Arc<Mutex<Meter>>,
 }
 
 impl Shared {
-    pub(super) fn new(ends_at: String) -> Shared {
+    pub(super) fn new(ends_at: String, meter: Arc<Mutex<Meter>>) -> Shared {
+        lock(&meter).next_call();
         let state = CallState { ends_at: Some(ends_at), ..CallState::default() };
-        Shared { state: Mutex::new(state), stop: AtomicBool::new(false), over: AtomicBool::new(false) }
+        Shared { state: Mutex::new(state), stop: AtomicBool::new(false), over: AtomicBool::new(false), meter }
     }
 
     pub(super) fn state(&self) -> MutexGuard<'_, CallState> {
@@ -180,7 +217,9 @@ impl Session {
         }
         let deadline = Instant::now() + self.timing.close;
         while let Ok(text) = self.texts.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            if matches!(ServerEvent::read(&text), ServerEvent::Closed(_)) {
+            let event = ServerEvent::read(&text);
+            self.count(&event);
+            if matches!(event, ServerEvent::Closed { .. }) {
                 return;
             }
         }
@@ -277,10 +316,20 @@ impl Session {
         }
     }
 
+    /// Adds what the service says that the call has used.
+    fn count(&self, event: &ServerEvent) {
+        match event {
+            ServerEvent::Used(total) | ServerEvent::Closed { used: Some(total), .. } => lock(&self.shared.meter).talked(*total),
+            ServerEvent::Thought { response, tokens } => lock(&self.shared.meter).thought(response.clone(), *tokens),
+            _ => {}
+        }
+    }
+
     fn on_event(&mut self, event: ServerEvent) -> Option<Ended> {
+        self.count(&event);
         match event {
             ServerEvent::Started => self.started = true,
-            ServerEvent::Closed(reason) => {
+            ServerEvent::Closed { reason, .. } => {
                 self.closed = true;
                 return Some(match reason.as_str() {
                     // The first comes when whoever placed the call ended it.
@@ -314,6 +363,7 @@ impl Session {
                 self.shared.state().speech += 1;
             }
             ServerEvent::Working(working) => self.shared.state().thinking = working,
+            ServerEvent::Thought { .. } => self.shared.state().thinking = false,
             ServerEvent::EndCall { note } => {
                 if self.hung_up_at.is_none() {
                     self.hung_up_at = Some(Instant::now());
@@ -334,7 +384,7 @@ impl Session {
                 }
             }
             ServerEvent::Error(code) => tracing::warn!(code, "GPT-Live complained"),
-            ServerEvent::Other => {}
+            ServerEvent::Used(_) | ServerEvent::Other => {}
         }
         None
     }
@@ -356,6 +406,18 @@ fn level(pcm: &[i16]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_calls_add_up_and_a_total_never_goes_back() {
+        let (mut meter, seconds) = (Meter::default(), Duration::from_secs);
+        meter.next_call();
+        meter.talked(seconds(20));
+        meter.talked(seconds(15));
+        assert_eq!(meter.usage().voice, Some(seconds(20)));
+        meter.next_call();
+        meter.talked(seconds(15));
+        assert_eq!(meter.usage().voice, Some(seconds(35)));
+    }
 
     #[test]
     fn a_stop_wins_when_the_service_starts_in_the_same_step() {

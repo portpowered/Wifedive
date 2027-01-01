@@ -107,6 +107,8 @@ struct Speech {
 struct State {
     answer: Answer,
     ends_at: Option<String>,
+    /// What `session.closed` says that the session is billed for.
+    billed: Option<u64>,
     offers: usize,
     /// Events for the client, sent once the session has started.
     outbox: VecDeque<Value>,
@@ -161,6 +163,11 @@ impl FakeLive {
     /// The end of the call that placing one from now on returns ([`ENDS_AT`]).
     pub fn set_ends_at(&self, time: &str) {
         lock(&self.board).ends_at = Some(time.to_owned());
+    }
+
+    /// The seconds that a session is billed for when it ends from now on. Without it the service doesn't tell.
+    pub fn set_billed(&self, seconds: u64) {
+        lock(&self.board).billed = Some(seconds);
     }
 
     /// Whether `session.close` gets no answer from now on.
@@ -222,7 +229,8 @@ impl FakeLive {
     /// The service ends the session for `reason` and lets the connection go.
     pub fn close(&self, reason: &str) {
         let mut state = lock(&self.board);
-        state.outbox.push_back(closed(reason));
+        let event = closed(reason, state.billed);
+        state.outbox.push_back(event);
         state.drop = true;
     }
 
@@ -304,8 +312,8 @@ fn end_call_thread(board: &Board) {
     }
 }
 
-fn closed(reason: &str) -> Value {
-    json!({"type": "session.closed", "reason": reason, "usage": null})
+fn closed(reason: &str, billed: Option<u64>) -> Value {
+    json!({"type": "session.closed", "reason": reason, "usage": billed.map(|seconds| json!({ "seconds": seconds }))})
 }
 
 struct Placer(Board);
@@ -424,7 +432,8 @@ impl Call {
         for text in self.texts.try_iter() {
             let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
             if body["type"] == "session.close" && !state.ignores_close {
-                state.outbox.push_back(closed("close_requested"));
+                let event = closed("close_requested", state.billed);
+                state.outbox.push_back(event);
                 state.speech.clear();
             }
             state.events.push(ClientEvent { at: Instant::now(), body });

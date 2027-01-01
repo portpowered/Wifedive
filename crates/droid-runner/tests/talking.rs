@@ -11,8 +11,9 @@ use droid_devices::Camera as _;
 use droid_model::ModelError;
 use droid_runner::relay::{RelayConfig, RelayTransport, TurnCredentials, TurnPath};
 use droid_runner::serve::folder::EventKind;
-use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus, VoicePlace};
+use portos_cloud::agent_runs::{DesiredState, ExitReason, RunStatus, Usage, UsagePart, UsageUnit, VoicePlace};
 use portos_testkit::gpt_live::Answer;
+use serde_json::json;
 use skydive_rtc::{Viewer, ViewerOptions};
 use skydive_turn::fake::FakeTurnServer;
 use support::{MINUTE, Plan, Rig, SECOND, until};
@@ -73,11 +74,19 @@ fn a_visitor_is_seen_heard_and_answered_and_the_note_is_kept() {
 
     rig.live.say(GREETING, SECOND);
     until("the greeting on the camera's speaker", || loudest(&rig) > 3000);
+    let billed_so_far = |ms| Usage { part: UsagePart::Voice, unit: UsageUnit::Milliseconds, quantity: ms };
+    rig.live.send(json!({"type": "session.usage.updated", "usage": {"seconds": 15}}));
+    until("the cost so far", || {
+        rig.step(Duration::from_millis(10));
+        rig.port_os.usage() == [billed_so_far(15_000)]
+    });
+    rig.live.set_billed(17);
     rig.live.say("Goodbye.", SECOND / 2);
     rig.live.end_call("  Said hello ");
     rig.live.wait_for("the goodbye", |live| !live.speaking());
     let exit = rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent hung up");
+    assert_eq!(rig.port_os.usage(), [billed_so_far(17_000)], "the last report has the final total");
     assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Said hello"));
     assert_eq!((rig.live.calls(), rig.live.instructions()), (1, vec![]), "Port OS has told it about its first task");
     assert!(!rig.path().join("recordings").exists(), "a visitor is not recorded");

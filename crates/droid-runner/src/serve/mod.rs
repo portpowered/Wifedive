@@ -178,7 +178,7 @@ pub struct Deps {
 #[must_use]
 pub fn serve(env: &RunEnv, deps: Deps) -> Exit {
     let journal = deps.journal.clone();
-    let reporter = match Reporter::start(Arc::clone(&deps.control), deps.time.clone()) {
+    let reporter = match Reporter::start(Arc::clone(&deps.control), Arc::clone(&deps.model), deps.time.clone()) {
         Ok(reporter) => reporter,
         Err(e) => return Exit { reason: ExitReason::InternalError, message: format!("The reports could not be started: {e}") },
     };

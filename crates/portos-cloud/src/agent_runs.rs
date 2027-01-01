@@ -1,7 +1,7 @@
 //! The calls a droid's run makes to Port OS: it reports how it is doing every couple of seconds, and
 //! each answer says what to do next. There is no other channel: nothing calls the run.
 //!
-//! - `POST {api}/internal/agent-runs/{runId}/reports` with `{status, exit?}` answers
+//! - `POST {api}/internal/agent-runs/{runId}/reports` with `{status, exit?, usage?}` answers
 //!   `{desiredState, tasks, viewerOffers, leaseUntil}`.
 //! - `POST {api}/internal/agent-runs/{runId}/viewer-answers` with `{viewerId, answerSdp}` answers 204.
 //! - `GET {api}/internal/agent-runs/{runId}/agent` answers what is saved about the agent for its next
@@ -76,6 +76,37 @@ pub struct Report {
     pub status: RunStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Exit>,
+    /// What the run's models have used so far. Left out while nothing is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usage: Vec<Usage>,
+}
+
+/// Which of the run's models used something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UsagePart {
+    Voice,
+    /// The model behind the voice.
+    Thinking,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum UsageUnit {
+    Milliseconds,
+    /// Without the cached ones.
+    InputTokens,
+    CachedInputTokens,
+    OutputTokens,
+}
+
+/// How much of one unit a model has used in this run, as its service counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub part: UsagePart,
+    pub unit: UsageUnit,
+    /// The total since the run started.
+    pub quantity: u64,
 }
 
 /// What Port OS wants of the run.
