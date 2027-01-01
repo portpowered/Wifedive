@@ -9,7 +9,7 @@ use crate::Tokens;
 /// The function the model hangs up with.
 const END_CALL: &str = "end_call";
 /// A call, or a response, that is said to have used more than this is misread, and doesn't count.
-const LONGEST_CALL: Duration = Duration::from_secs(24 * 60 * 60);
+const LONGEST_CALL: Duration = Duration::from_hours(24);
 const MOST_TOKENS: u64 = 100_000_000;
 /// The most characters kept of a note.
 const NOTE: usize = 500;
