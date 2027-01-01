@@ -1,9 +1,16 @@
 //! The messages on a call's data channel, as far as this side needs them.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
+
+use crate::Tokens;
 
 /// The function the model hangs up with.
 const END_CALL: &str = "end_call";
+/// A call, or a response, that is said to have used more than this is misread, and doesn't count.
+const LONGEST_CALL: Duration = Duration::from_hours(24);
+const MOST_TOKENS: u64 = 100_000_000;
 /// The most characters kept of a note.
 const NOTE: usize = 500;
 /// The most bytes in one instruction. The service takes 500 tokens; in the texts said here a token is
@@ -15,13 +22,23 @@ const INSTRUCTION: usize = 1000;
 pub(super) enum ServerEvent {
     Started,
     /// The call is over, with the service's own word for why.
-    Closed(String),
+    Closed {
+        reason: String,
+        used: Option<Duration>,
+    },
+    /// How long the session has been billed for so far.
+    Used(Duration),
     /// Some words of whoever the model listens to.
     Heard,
     /// Some words of the model's.
     Said(String),
     /// The model behind the voice started, or finished, some work.
     Working(bool),
+    /// The model behind the voice finished a response, which took these tokens.
+    Thought {
+        response: String,
+        tokens: Tokens,
+    },
     EndCall {
         note: String,
     },
@@ -40,7 +57,8 @@ impl ServerEvent {
         let text = |field: &str| event[field].as_str().unwrap_or_default().to_owned();
         match event["type"].as_str().unwrap_or_default() {
             "session.started" => ServerEvent::Started,
-            "session.closed" => ServerEvent::Closed(text("reason")),
+            "session.closed" => ServerEvent::Closed { reason: text("reason"), used: seconds(&event) },
+            "session.usage.updated" => seconds(&event).map_or(ServerEvent::Other, ServerEvent::Used),
             "session.input_transcript.delta" if !text("delta").trim().is_empty() => ServerEvent::Heard,
             "session.output_transcript.delta" if !text("delta").trim().is_empty() => ServerEvent::Said(text("delta")),
             "session.delegation.created" => ServerEvent::Working(true),
@@ -54,7 +72,9 @@ impl ServerEvent {
     fn read_nested(event: &Value) -> ServerEvent {
         match event["type"].as_str().unwrap_or_default() {
             "response.created" => ServerEvent::Working(true),
-            "response.completed" | "response.failed" | "response.incomplete" | "response.cancelled" => ServerEvent::Working(false),
+            "response.completed" | "response.failed" | "response.incomplete" | "response.cancelled" => {
+                tokens(&event["response"]).unwrap_or(ServerEvent::Working(false))
+            }
             "response.output_item.done" if event["item"]["type"] == "function_call" => {
                 let item = &event["item"];
                 if item["name"] == END_CALL {
@@ -65,6 +85,24 @@ impl ServerEvent {
             _ => ServerEvent::Other,
         }
     }
+}
+
+/// The session's running total, which is billed by the second.
+fn seconds(event: &Value) -> Option<Duration> {
+    Duration::try_from_secs_f64(event["usage"]["seconds"].as_f64()?).ok().filter(|total| *total <= LONGEST_CALL)
+}
+
+/// What a finished response took, when it says so.
+fn tokens(response: &Value) -> Option<ServerEvent> {
+    let usage = &response["usage"];
+    let count = |value: &Value| value.as_u64().filter(|tokens| *tokens <= MOST_TOKENS);
+    let (all, output) = (count(&usage["input_tokens"])?, count(&usage["output_tokens"])?);
+    // The service counts both kinds in `input_tokens` too, and has a price for each.
+    let part = |name: &str, most: u64| usage["input_tokens_details"][name].as_u64().unwrap_or(0).min(most);
+    let cached_input = part("cached_tokens", all);
+    let cache_write = part("cache_write_tokens", all - cached_input);
+    let tokens = Tokens { input: all - cached_input - cache_write, cached_input, cache_write, output };
+    Some(ServerEvent::Thought { response: response["id"].as_str()?.to_owned(), tokens })
 }
 
 /// The note in a function call's arguments; empty when there is none to read.
@@ -161,8 +199,39 @@ mod tests {
         }
         let blank = json!({"type": "session.output_transcript.delta", "delta": " "}).to_string();
         assert_eq!(ServerEvent::read(&blank), ServerEvent::Other);
-        assert_eq!(ServerEvent::read(r#"{"type": "session.closed"}"#), ServerEvent::Closed(String::new()));
+        assert_eq!(ServerEvent::read(r#"{"type": "session.closed"}"#), ServerEvent::Closed { reason: String::new(), used: None });
         assert_eq!(function_call(&json!({"type": "message"})), ServerEvent::Other);
+    }
+
+    #[test]
+    fn usage_is_read_when_it_makes_sense() {
+        let used = |usage: Value| ServerEvent::read(&json!({"type": "session.usage.updated", "usage": usage}).to_string());
+        assert_eq!(used(json!({"seconds": 12})), ServerEvent::Used(Duration::from_secs(12)));
+        assert_eq!(used(json!({"seconds": 12.5})), ServerEvent::Used(Duration::from_millis(12_500)));
+        for odd in
+            [json!(null), json!({}), json!({"seconds": "12"}), json!({"seconds": -1}), json!({"seconds": 1e300}), json!({"seconds": 1e9})]
+        {
+            assert_eq!(used(odd.clone()), ServerEvent::Other, "{odd}");
+        }
+
+        let done = |response: Value| {
+            let event = json!({"type": "response.completed", "response": response});
+            ServerEvent::read(&json!({"type": "response.event", "event": event}).to_string())
+        };
+        let usage =
+            json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30}, "output_tokens": 7});
+        let tokens = Tokens { input: 10, cached_input: 60, cache_write: 30, output: 7 };
+        assert_eq!(done(json!({"id": "resp_1", "usage": usage})), ServerEvent::Thought { response: "resp_1".into(), tokens });
+        let absurd = json!({"input_tokens": u64::MAX, "output_tokens": 1});
+        for odd in [
+            json!(null),
+            json!({"id": "resp_1"}),
+            json!({"id": "resp_1", "usage": {"input_tokens": 1}}),
+            json!({"usage": usage}),
+            json!({"id": "resp_1", "usage": absurd}),
+        ] {
+            assert_eq!(done(odd.clone()), ServerEvent::Working(false), "{odd}");
+        }
     }
 
     #[test]

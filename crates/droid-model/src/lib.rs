@@ -107,6 +107,12 @@ pub trait Model: Send + Sync {
         false
     }
 
+    /// What all calls of this model have used so far, as its service counts it. Also right after a call
+    /// has ended. Empty for a model that doesn't tell, or that the owner's own plan pays for.
+    fn usage(&self) -> Usage {
+        Usage::default()
+    }
+
     /// Maximum length of one instruction passed to [`ModelCall::say`], in UTF-8 bytes.
     fn max_text_bytes(&self) -> usize {
         usize::MAX
@@ -146,6 +152,26 @@ pub trait ModelCall: Send {
     fn state(&self) -> CallState;
     /// Ends the call and lets its memory folder go.
     fn end(self: Box<Self>);
+}
+
+/// What calls have used, in the units that their service bills. `None` is not known, which is not nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Of the model that talks.
+    pub voice: Option<std::time::Duration>,
+    /// Of the model behind the voice.
+    pub thinking: Option<Tokens>,
+}
+
+/// Tokens that a model read and wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    /// Neither read from a cache nor written to one.
+    pub input: u64,
+    pub cached_input: u64,
+    /// Read, and kept in a cache for later, which has a price of its own.
+    pub cache_write: u64,
+    pub output: u64,
 }
 
 /// How a call is doing.

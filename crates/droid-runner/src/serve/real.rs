@@ -54,7 +54,7 @@ pub fn run(env: &RunEnv, options: Options, stop: Stop) -> Exit {
         Ok(deps) => serve(env, deps),
         Err(why) => {
             let exit = failed(why);
-            match control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }) {
+            match control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()), usage: Vec::new() }) {
                 // The run is this container's, and so is the folder.
                 Ok(_) => records.begin(super::PANEL),
                 Err(e) => tracing::warn!(error = %e, "the only report was not taken"),

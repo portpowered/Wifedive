@@ -11,7 +11,8 @@ use droid_devices::portos::EndpointMessenger;
 use droid_devices::{CommandLog, CommandOutcome, DeviceDriver, MoveCmd, OpenError, PortOsDriver, Robot};
 use droid_model::ModelError;
 use portos_cloud::agent_runs::{
-    ControlPlane, DesiredState, Exit, ExitReason, HttpControlPlane, Report, RunCallError, RunStatus, TaskStatus,
+    ControlPlane, DesiredState, Exit, ExitReason, HttpControlPlane, Report, RunCallError, RunStatus, TaskStatus, Usage, UsagePart,
+    UsageUnit,
 };
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
@@ -19,7 +20,7 @@ use portos_testkit::droid::{FakePortOs, Keys, ScriptedPortOs};
 use portos_testkit::gpt_live::{Answer, ENDS_AT, FakeLive};
 use skydive_rtc::{PacketPath, UdpPath};
 
-const STARTING: Report = Report { status: RunStatus::Starting, exit: None };
+const STARTING: Report = Report { status: RunStatus::Starting, exit: None, usage: Vec::new() };
 
 fn server(script: &ScriptedPortOs) -> FakePortOs {
     FakePortOs::start(0, script.clone(), Keys { device: "device".into(), report: "report".into() }).unwrap()
@@ -51,8 +52,13 @@ fn a_report_is_answered_with_what_to_do() {
     assert_eq!(control.answer_viewer("v1", "v=0 answer"), Err(RunCallError::ViewerGone));
 
     let exit = Exit { reason: ExitReason::UserStopped, message: "The session was stopped".into() };
-    control.report(&Report { status: RunStatus::Exited, exit: Some(exit.clone()) }).unwrap();
-    assert_eq!(script.exit(), Some(exit));
+    let usage = vec![Usage { part: UsagePart::Thinking, unit: UsageUnit::CachedInputTokens, quantity: 60 }];
+    let last = Report { status: RunStatus::Exited, exit: Some(exit.clone()), usage: usage.clone() };
+    let sent = serde_json::to_value(&last).unwrap();
+    assert_eq!(sent["usage"], serde_json::json!([{"part": "THINKING", "unit": "CACHED_INPUT_TOKENS", "quantity": 60}]));
+    assert!(serde_json::to_value(&STARTING).unwrap().get("usage").is_none(), "an older Port OS refuses what it doesn't know");
+    control.report(&last).unwrap();
+    assert_eq!((script.exit(), script.usage()), (Some(exit), usage));
 }
 
 /// The run stops the music and every move after five seconds without an answer.
@@ -68,7 +74,7 @@ fn a_report_that_is_lost_on_the_way_is_given_up_in_time_for_the_next_one() {
         next.write_all(b"HTTP/1.1 409 Conflict\r\ncontent-length: 0\r\n\r\n").unwrap();
     });
     let control = HttpControlPlane::new(&url, "run-1", "report").unwrap();
-    let running = Report { status: RunStatus::Running, exit: None };
+    let running = Report { status: RunStatus::Running, exit: None, usage: Vec::new() };
     let began = Instant::now();
     assert!(matches!(control.report(&running), Err(RunCallError::Unavailable(_))));
     assert_eq!(control.report(&running), Err(RunCallError::SessionEnded), "the next one has a connection of its own");

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use droid_model::{ModelError, PlaceCall, PlacedCall};
 use portos_cloud::agent_runs::{
     AgentProfile, AgentSettings, AgentTask, ControlPlane, DesiredState, Directions, Exit, PlacedModelCall, Report, RunCallError, RunStatus,
-    TaskStatus, ViewerOffer, VoicePlace,
+    TaskStatus, Usage, ViewerOffer, VoicePlace,
 };
 
 use super::lock;
@@ -23,6 +23,8 @@ struct Script {
     /// The statuses reported, each once in a row.
     statuses: Vec<RunStatus>,
     exit: Option<Exit>,
+    /// What the last report that said so told about its models.
+    usage: Vec<Usage>,
     /// What is saved about the agent, and its version. `None`: a Port OS from before there was such a call.
     profile: Option<AgentProfile>,
     /// Calls to read or save it.
@@ -55,6 +57,7 @@ impl ScriptedPortOs {
             reported: 0,
             statuses: Vec::new(),
             exit: None,
+            usage: Vec::new(),
             profile: Some(AgentProfile {
                 settings: AgentSettings { name: "Droid".into(), instructions: "Be kind to the cat.".into(), ..AgentSettings::default() },
                 self_editing: true,
@@ -167,6 +170,12 @@ impl ScriptedPortOs {
         lock(&self.0).profile_calls
     }
 
+    /// What the run's models have used, as last reported.
+    #[must_use]
+    pub fn usage(&self) -> Vec<Usage> {
+        lock(&self.0).usage.clone()
+    }
+
     /// How the run ended, once it has reported that.
     #[must_use]
     pub fn exit(&self) -> Option<Exit> {
@@ -201,6 +210,9 @@ impl ControlPlane for ScriptedPortOs {
         }
         if report.exit.is_some() {
             script.exit.clone_from(&report.exit);
+        }
+        if !report.usage.is_empty() {
+            script.usage.clone_from(&report.usage);
         }
         Ok(Directions {
             desired_state: script.desired,

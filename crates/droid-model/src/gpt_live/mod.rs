@@ -17,8 +17,8 @@ use std::{fmt, io, path::Path};
 
 use skydive_rtc::{Caller, PacketPath};
 
-use crate::{CallSetup, CallState, Model, ModelCall, ModelError, Stop};
-use session::{Session, Shared};
+use crate::{CallSetup, CallState, Model, ModelCall, ModelError, Stop, Usage};
+use session::{Meter, Session, Shared};
 
 /// Opens a network path for one call.
 pub type OpenPath = Box<dyn Fn() -> io::Result<Box<dyn PacketPath>> + Send + Sync>;
@@ -86,12 +86,13 @@ pub struct GptLiveModel {
     path: OpenPath,
     place: Arc<dyn PlaceCall>,
     timing: Timing,
+    meter: Arc<Mutex<Meter>>,
 }
 
 impl GptLiveModel {
     #[must_use]
     pub fn new(path: OpenPath, place: Arc<dyn PlaceCall>) -> GptLiveModel {
-        GptLiveModel { path, place, timing: Timing::default() }
+        GptLiveModel { path, place, timing: Timing::default(), meter: Arc::default() }
     }
 
     #[must_use]
@@ -139,7 +140,7 @@ impl Model for GptLiveModel {
         // From here on there is a call on the service. Only a session can end it, so a stop is left to that.
         let unknown = |e: &dyn fmt::Display| ModelError::OutcomeUnknown(e.to_string());
         let connection = caller.accept(&answer_sdp).map_err(|e| unknown(&e))?;
-        let shared = Arc::new(Shared::new(ends_at));
+        let shared = Arc::new(Shared::new(ends_at, Arc::clone(&self.meter)));
         let (say, said) = mpsc::sync_channel(SAYINGS);
         let (opened, opening) = mpsc::sync_channel(1);
         let connecting = stop.clone();
@@ -157,6 +158,10 @@ impl Model for GptLiveModel {
 
     fn calls_again(&self) -> bool {
         false
+    }
+
+    fn usage(&self) -> Usage {
+        lock(&self.meter).usage()
     }
 
     fn export(&self, _memory: &Path) -> io::Result<Option<Vec<u8>>> {

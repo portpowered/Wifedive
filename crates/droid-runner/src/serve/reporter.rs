@@ -6,7 +6,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use portos_cloud::agent_runs::{ControlPlane, Directions, Exit, Report, RunCallError, RunStatus};
+use droid_model::Model;
+use portos_cloud::agent_runs::{ControlPlane, Directions, Exit, Report, RunCallError, RunStatus, Usage, UsagePart, UsageUnit};
 
 use super::time::RunTime;
 
@@ -38,6 +39,8 @@ struct Shared {
 pub struct Reporter {
     shared: Arc<Shared>,
     control: Arc<dyn ControlPlane>,
+    /// Tells what its calls have used.
+    model: Arc<dyn Model>,
     time: RunTime,
     pub answers: Receiver<Result<Directions, RunCallError>>,
     thread: Option<JoinHandle<()>>,
@@ -49,7 +52,7 @@ impl Reporter {
     ///
     /// # Errors
     /// The thread could not be started.
-    pub fn start(control: Arc<dyn ControlPlane>, time: RunTime) -> std::io::Result<Reporter> {
+    pub fn start(control: Arc<dyn ControlPlane>, model: Arc<dyn Model>, time: RunTime) -> std::io::Result<Reporter> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State { status: RunStatus::Starting, changed: false, stopped: false }),
             active: AtomicBool::new(false),
@@ -57,10 +60,12 @@ impl Reporter {
         });
         let (tx, answers) = channel();
         let thread = {
-            let (shared, control, time) = (Arc::clone(&shared), Arc::clone(&control), time.clone());
-            std::thread::Builder::new().name("droid-reports".into()).spawn(move || run(&shared, control.as_ref(), &time, &tx))?
+            let (shared, control, model, time) = (Arc::clone(&shared), Arc::clone(&control), Arc::clone(&model), time.clone());
+            std::thread::Builder::new()
+                .name("droid-reports".into())
+                .spawn(move || run(&shared, control.as_ref(), model.as_ref(), &time, &tx))?
         };
-        Ok(Reporter { shared, control, time, answers, thread: Some(thread) })
+        Ok(Reporter { shared, control, model, time, answers, thread: Some(thread) })
     }
 
     /// Reports `status` from now on; at once when it is another one.
@@ -97,7 +102,7 @@ impl Reporter {
     /// Ends the reports with `exit`, tried a few times.
     pub fn exited(mut self, exit: Exit) {
         self.stop();
-        let report = Report { status: RunStatus::Exited, exit: Some(exit) };
+        let report = Report { status: RunStatus::Exited, exit: Some(exit), usage: usage(self.model.as_ref()) };
         for left in (0..LAST_TRIES).rev() {
             match self.control.report(&report) {
                 Err(e @ RunCallError::Unavailable(_)) if left > 0 => {
@@ -120,7 +125,24 @@ impl Drop for Reporter {
     }
 }
 
-fn run(shared: &Shared, control: &dyn ControlPlane, time: &RunTime, tx: &Sender<Result<Directions, RunCallError>>) {
+/// What the model's calls have used so far, as Port OS takes it.
+fn usage(model: &dyn Model) -> Vec<Usage> {
+    let used = model.usage();
+    let count = |part, unit, quantity| Usage { part, unit, quantity };
+    let voice =
+        used.voice.map(|time| count(UsagePart::Voice, UsageUnit::Milliseconds, u64::try_from(time.as_millis()).unwrap_or(u64::MAX)));
+    let thinking = used.thinking.map(|tokens| {
+        [
+            count(UsagePart::Thinking, UsageUnit::InputTokens, tokens.input),
+            count(UsagePart::Thinking, UsageUnit::CachedInputTokens, tokens.cached_input),
+            count(UsagePart::Thinking, UsageUnit::CacheWriteInputTokens, tokens.cache_write),
+            count(UsagePart::Thinking, UsageUnit::OutputTokens, tokens.output),
+        ]
+    });
+    voice.into_iter().chain(thinking.into_iter().flatten()).collect()
+}
+
+fn run(shared: &Shared, control: &dyn ControlPlane, model: &dyn Model, time: &RunTime, tx: &Sender<Result<Directions, RunCallError>>) {
     loop {
         let status = {
             let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -131,7 +153,7 @@ fn run(shared: &Shared, control: &dyn ControlPlane, time: &RunTime, tx: &Sender<
             state.status
         };
         let sent = time.now();
-        if tx.send(control.report(&Report { status, exit: None })).is_err() {
+        if tx.send(control.report(&Report { status, exit: None, usage: usage(model) })).is_err() {
             return;
         }
         let mut state = shared.state.lock().unwrap_or_else(PoisonError::into_inner);
