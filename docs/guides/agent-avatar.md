@@ -252,13 +252,22 @@ End a call before changing providers. To go back, choose **GPT Live** or another
 
 For terminal sign-in, run `wifedive grok --login` or `portos agent grok-login` and follow the browser prompt. Account sign-in requires a build configured with an xAI OAuth client. A sign-in stores a refreshable grant under `private/xai/credential`. Port OS reads it at connection time and renews it near expiry. To remove the local grant, end your call and sign out in Settings or run `portos agent grok-logout`. This leaves the separate API key in the profile's secret store untouched.
 
-To configure Grok in a shell where `XAI_API_KEY` is already set, run the following commands. The first stores the key locally. The second checks the stored key with xAI before switching.
+If `XAI_API_KEY` is already set in your shell, run these commands to save
+the key locally, select Grok and check the profile.
 
 ```sh
 printf '%s' "$XAI_API_KEY" | portos secrets set agent xai-api-key
 portos agent settings set voice=grok delegate_provider=auto grok_auth=api_key grok_voice=ara grok_speed=1.1
 portos agent doctor
 ```
+
+The settings command checks access with xAI when you turn on Grok voice
+or background tasks, change how you sign in to Grok, or change the active
+Grok agent model. If the profile already uses those settings, replacing the
+key or changing only the speaker or speed skips that check. This also applies
+to profiles created with `--grok-default`. `portos agent doctor` checks local
+readiness only. To check a replacement key with xAI, open **Droid settings**,
+choose **API key**, enter the key and select **Verify and store**.
 
 Use `portos agent settings set voice=off delegate_provider=grok` for
 Grok tasks without speech. `wifedive grok --ask` and `portos agent grok-ask`
