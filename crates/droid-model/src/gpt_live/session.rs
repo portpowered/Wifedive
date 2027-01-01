@@ -52,6 +52,7 @@ impl Meter {
             let sum = self.usage.thinking.get_or_insert_default();
             sum.input += tokens.input;
             sum.cached_input += tokens.cached_input;
+            sum.cache_write += tokens.cache_write;
             sum.output += tokens.output;
         }
     }

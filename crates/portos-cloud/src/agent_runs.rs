@@ -94,9 +94,10 @@ pub enum UsagePart {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum UsageUnit {
     Milliseconds,
-    /// Without the cached ones.
+    /// Neither read from a cache nor written to one.
     InputTokens,
     CachedInputTokens,
+    CacheWriteInputTokens,
     OutputTokens,
 }
 

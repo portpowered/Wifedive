@@ -80,13 +80,23 @@ fn a_visitor_is_seen_heard_and_answered_and_the_note_is_kept() {
         rig.step(Duration::from_millis(10));
         rig.port_os.usage() == [billed_so_far(15_000)]
     });
+    let usage = json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30}, "output_tokens": 7});
+    rig.live.send_nested(&json!({"type": "response.completed", "response": {"id": "resp_1", "usage": usage}}));
     rig.live.set_billed(17);
     rig.live.say("Goodbye.", SECOND / 2);
     rig.live.end_call("  Said hello ");
     rig.live.wait_for("the goodbye", |live| !live.speaking());
     let exit = rig.ends_in_real_time(ExitReason::AgentFinished);
     assert_eq!(exit.message, "The agent hung up");
-    assert_eq!(rig.port_os.usage(), [billed_so_far(17_000)], "the last report has the final total");
+    let thought = |unit, quantity| Usage { part: UsagePart::Thinking, unit, quantity };
+    let all = [
+        billed_so_far(17_000),
+        thought(UsageUnit::InputTokens, 10),
+        thought(UsageUnit::CachedInputTokens, 60),
+        thought(UsageUnit::CacheWriteInputTokens, 30),
+        thought(UsageUnit::OutputTokens, 7),
+    ];
+    assert_eq!(rig.port_os.usage(), all, "the last report has the final totals");
     assert_eq!(rig.saved().unwrap().state.note.as_deref(), Some("Said hello"));
     assert_eq!((rig.live.calls(), rig.live.instructions()), (1, vec![]), "Port OS has told it about its first task");
     assert!(!rig.path().join("recordings").exists(), "a visitor is not recorded");

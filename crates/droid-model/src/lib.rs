@@ -166,9 +166,11 @@ pub struct Usage {
 /// Tokens that a model read and wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tokens {
-    /// Without the cached ones.
+    /// Neither read from a cache nor written to one.
     pub input: u64,
     pub cached_input: u64,
+    /// Read, and kept in a cache for later, which has a price of its own.
+    pub cache_write: u64,
     pub output: u64,
 }
 

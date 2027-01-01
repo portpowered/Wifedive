@@ -135,6 +135,7 @@ fn usage(model: &dyn Model) -> Vec<Usage> {
         [
             count(UsagePart::Thinking, UsageUnit::InputTokens, tokens.input),
             count(UsagePart::Thinking, UsageUnit::CachedInputTokens, tokens.cached_input),
+            count(UsagePart::Thinking, UsageUnit::CacheWriteInputTokens, tokens.cache_write),
             count(UsagePart::Thinking, UsageUnit::OutputTokens, tokens.output),
         ]
     });

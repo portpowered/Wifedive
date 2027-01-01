@@ -8,6 +8,9 @@ use crate::Tokens;
 
 /// The function the model hangs up with.
 const END_CALL: &str = "end_call";
+/// A call, or a response, that is said to have used more than this is misread, and doesn't count.
+const LONGEST_CALL: Duration = Duration::from_secs(24 * 60 * 60);
+const MOST_TOKENS: u64 = 100_000_000;
 /// The most characters kept of a note.
 const NOTE: usize = 500;
 /// The most bytes in one instruction. The service takes 500 tokens; in the texts said here a token is
@@ -86,15 +89,19 @@ impl ServerEvent {
 
 /// The session's running total, which is billed by the second.
 fn seconds(event: &Value) -> Option<Duration> {
-    Duration::try_from_secs_f64(event["usage"]["seconds"].as_f64()?).ok()
+    Duration::try_from_secs_f64(event["usage"]["seconds"].as_f64()?).ok().filter(|total| *total <= LONGEST_CALL)
 }
 
 /// What a finished response took, when it says so.
 fn tokens(response: &Value) -> Option<ServerEvent> {
     let usage = &response["usage"];
-    let (input, output) = (usage["input_tokens"].as_u64()?, usage["output_tokens"].as_u64()?);
-    let cached_input = usage["input_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0).min(input);
-    let tokens = Tokens { input: input - cached_input, cached_input, output };
+    let count = |value: &Value| value.as_u64().filter(|tokens| *tokens <= MOST_TOKENS);
+    let (all, output) = (count(&usage["input_tokens"])?, count(&usage["output_tokens"])?);
+    // The service counts both kinds in `input_tokens` too, and has a price for each.
+    let part = |name: &str, most: u64| usage["input_tokens_details"][name].as_u64().unwrap_or(0).min(most);
+    let cached_input = part("cached_tokens", all);
+    let cache_write = part("cache_write_tokens", all - cached_input);
+    let tokens = Tokens { input: all - cached_input - cache_write, cached_input, cache_write, output };
     Some(ServerEvent::Thought { response: response["id"].as_str()?.to_owned(), tokens })
 }
 
@@ -201,7 +208,9 @@ mod tests {
         let used = |usage: Value| ServerEvent::read(&json!({"type": "session.usage.updated", "usage": usage}).to_string());
         assert_eq!(used(json!({"seconds": 12})), ServerEvent::Used(Duration::from_secs(12)));
         assert_eq!(used(json!({"seconds": 12.5})), ServerEvent::Used(Duration::from_millis(12_500)));
-        for odd in [json!(null), json!({}), json!({"seconds": "12"}), json!({"seconds": -1}), json!({"seconds": 1e300})] {
+        for odd in
+            [json!(null), json!({}), json!({"seconds": "12"}), json!({"seconds": -1}), json!({"seconds": 1e300}), json!({"seconds": 1e9})]
+        {
             assert_eq!(used(odd.clone()), ServerEvent::Other, "{odd}");
         }
 
@@ -209,10 +218,18 @@ mod tests {
             let event = json!({"type": "response.completed", "response": response});
             ServerEvent::read(&json!({"type": "response.event", "event": event}).to_string())
         };
-        let usage = json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60}, "output_tokens": 7});
-        let tokens = Tokens { input: 40, cached_input: 60, output: 7 };
+        let usage =
+            json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30}, "output_tokens": 7});
+        let tokens = Tokens { input: 10, cached_input: 60, cache_write: 30, output: 7 };
         assert_eq!(done(json!({"id": "resp_1", "usage": usage})), ServerEvent::Thought { response: "resp_1".into(), tokens });
-        for odd in [json!(null), json!({"id": "resp_1"}), json!({"id": "resp_1", "usage": {"input_tokens": 1}}), json!({"usage": usage})] {
+        let absurd = json!({"input_tokens": u64::MAX, "output_tokens": 1});
+        for odd in [
+            json!(null),
+            json!({"id": "resp_1"}),
+            json!({"id": "resp_1", "usage": {"input_tokens": 1}}),
+            json!({"usage": usage}),
+            json!({"id": "resp_1", "usage": absurd}),
+        ] {
             assert_eq!(done(odd.clone()), ServerEvent::Working(false), "{odd}");
         }
     }

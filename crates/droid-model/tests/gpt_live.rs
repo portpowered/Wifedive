@@ -431,13 +431,14 @@ fn usage_is_the_last_total_and_each_response_once_also_after_the_call() {
     rig.live.send(used(21));
     rig.live.wait_for("the newest total", |_| rig.model.usage().voice == voice(21));
     let response = |id: &str| {
-        let usage = json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60}, "output_tokens": 7});
+        let usage =
+            json!({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 60, "cache_write_tokens": 30}, "output_tokens": 7});
         json!({"type": "response.completed", "response": {"id": id, "usage": usage}})
     };
     for id in ["resp_1", "resp_1", "resp_2"] {
         rig.live.send_nested(&response(id));
     }
-    let tokens = |times: u64| Some(Tokens { input: 40 * times, cached_input: 60 * times, output: 7 * times });
+    let tokens = |times: u64| Some(Tokens { input: 10 * times, cached_input: 60 * times, cache_write: 30 * times, output: 7 * times });
     rig.live.wait_for("both responses", |_| rig.model.usage().thinking == tokens(2));
     rig.live.set_billed(24);
     call.end();
