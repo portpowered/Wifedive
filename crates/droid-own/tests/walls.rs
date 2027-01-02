@@ -6,11 +6,11 @@ use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use droid_apps::Input;
 use droid_apps::bench::{Bench, Street};
 use droid_apps::devices::DevicesApp;
 use droid_apps::home::{Device, Home, Marks, Reading, Reply, Sent};
 use droid_apps::look::Scale;
-use droid_apps::Input;
 use droid_own::{Asks, OwnApp, Parts, Question, Trial, Wall, allowed, try_out};
 use serde_json::{Value, json};
 
