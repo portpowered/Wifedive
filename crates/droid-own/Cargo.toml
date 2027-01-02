@@ -1,0 +1,27 @@
+[package]
+name = "droid-own"
+description = "Apps that a droid made itself: a script runs walled off on a tab of the droid's panel; and the program that tries one out."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "apptest"
+path = "src/bin/apptest.rs"
+
+[dependencies]
+# What a tab is, the canvas, the home, and the bench that an app is tried on.
+droid-apps = { path = "../droid-apps" }
+# The camera's picture that goes with a question.
+droid-devices = { path = "../droid-devices" }
+droid-sound = { path = "../droid-sound" }
+# Runs the scripts: QuickJS, built from the C source in the crate. It reaches no file, network or clock by
+# itself, and has limits for time, memory and stack. Only here, so that the desktop app is built without it.
+rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

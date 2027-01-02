@@ -198,7 +198,7 @@ impl Marked {
 
 /// Takes the answer out of `waiting` once it is there. `Some(None)` when it will never come.
 #[allow(clippy::option_option)] // not yet, never, or this
-pub(crate) fn answer<T>(waiting: &mut Option<Reply<T>>) -> Option<Option<T>> {
+pub fn answer<T>(waiting: &mut Option<Reply<T>>) -> Option<Option<T>> {
     let answer = match waiting.as_ref()?.try_recv() {
         Ok(answer) => Some(answer),
         Err(TryRecvError::Empty) => return None,
@@ -227,7 +227,7 @@ pub fn drawable(name: &str) -> Option<String> {
 }
 
 /// Numbers the names that look the same, so that nobody takes one for the other.
-pub(crate) fn tell_apart<'a>(names: impl Iterator<Item = &'a mut String>) {
+pub fn tell_apart<'a>(names: impl Iterator<Item = &'a mut String>) {
     let mut names: Vec<&mut String> = names.collect();
     let mut many: HashMap<String, (usize, usize)> = HashMap::new();
     for name in &names {
