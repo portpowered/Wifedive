@@ -126,7 +126,7 @@ impl GptLiveModel {
 
 impl Model for GptLiveModel {
     fn runtime(&self) -> &'static str {
-        "GPT_LIVE"
+        portos_inference::runtime::GPT_LIVE.id
     }
 
     /// `input`, `writes`, `sent`, `instructions`, `effort` and `memory` are not used: this model

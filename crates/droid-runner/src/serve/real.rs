@@ -12,6 +12,7 @@ use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel,
 use portos_cloud::agent_runs::{ControlPlane, Exit, ExitReason, HttpControlPlane, Report, RunStatus};
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
+use portos_inference::runtime::{self, Adapter, Capability, Registry};
 use portos_voice::grok;
 use skydive_rtc::{PacketPath, UdpPath};
 
@@ -104,35 +105,67 @@ fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
     }
 }
 
-fn model(env: &RunEnv, stun: Vec<String>, control: &Arc<dyn ControlPlane>) -> Result<Arc<dyn Model>, String> {
-    if env.model_runtime == GPT_LIVE {
-        let place = Arc::new(ThroughPortOs(Arc::clone(control)));
-        return Ok(Arc::new(GptLiveModel::new(media_path(stun, env.loopback), place)));
+struct ModelSetup<'a> {
+    env: &'a RunEnv,
+    stun: Vec<String>,
+    control: &'a Arc<dyn ControlPlane>,
+}
+
+impl ModelSetup<'_> {
+    const ADAPTERS: [Adapter<Self, Arc<dyn Model>, String>; 4] = [
+        Adapter { profile: runtime::CAMERA_LIVE, open: |setup| Ok(setup.gpt()) },
+        Adapter { profile: runtime::GROK_VOICE, open: Self::grok },
+        Adapter { profile: runtime::GROK_AGENT, open: Self::grok },
+        Adapter { profile: runtime::SKYDIVE, open: |setup| Ok(setup.skydive()) },
+    ];
+
+    fn gpt(self) -> Arc<dyn Model> {
+        let place = Arc::new(ThroughPortOs(Arc::clone(self.control)));
+        Arc::new(GptLiveModel::new(media_path(self.stun, self.env.loopback), place))
     }
-    if matches!(env.model_runtime.as_str(), GROK_VOICE | GROK_AGENT) {
+
+    fn grok(self) -> Result<Arc<dyn Model>, String> {
+        let env = self.env;
         let settings = env.grok.clone().ok_or("Grok Voice has no credentials")?;
         if settings.agent.is_some() != (env.model_runtime == GROK_AGENT) || env.loopback.is_some() {
             return Err("Inconsistent Grok runtime settings".into());
         }
-        return Ok(match settings.auth.clone() {
+        Ok(match settings.auth.clone() {
             GrokAuth::ApiKey(key) => grok_model(settings, move |config| grok::Grok::new(key.clone(), config)),
             GrokAuth::Account(private) => grok_model(settings, move |config| grok::profile::AccountVoice::new(private.clone(), config)),
-        });
+        })
     }
-    let access = if let Some(address) = env.loopback {
-        SkydiveAccess::Loopback { endpoint: env.model_url.clone(), address }
-    } else {
-        SkydiveAccess::ChatGpt {
-            credentials: Credentials::tokens(env.chatgpt_token.clone(), env.chatgpt_account.clone()),
-            endpoint: Some(env.model_url.clone()),
-        }
-    };
-    let model = SkydiveModel::new(access);
-    if env.model_runtime == model.runtime() {
-        Ok(Arc::new(model))
-    } else {
-        Err(format!("This runner does not know the model {}", env.model_runtime))
+
+    fn skydive(self) -> Arc<dyn Model> {
+        let env = self.env;
+        let access = if let Some(address) = env.loopback {
+            SkydiveAccess::Loopback { endpoint: env.model_url.clone(), address }
+        } else {
+            SkydiveAccess::ChatGpt {
+                credentials: Credentials::tokens(env.chatgpt_token.clone(), env.chatgpt_account.clone()),
+                endpoint: Some(env.model_url.clone()),
+            }
+        };
+        Arc::new(SkydiveModel::new(access))
     }
+}
+
+fn model(env: &RunEnv, stun: Vec<String>, control: &Arc<dyn ControlPlane>) -> Result<Arc<dyn Model>, String> {
+    // These are the runner's media and input interfaces. Actual device permissions
+    // remain scoped to each visit and are checked again at the point of use.
+    let mut available = vec![Capability::Audio, Capability::Video, Capability::Surface, Capability::Actions];
+    if env.grok.as_ref().is_some_and(|settings| settings.agent.is_some()) {
+        available.push(Capability::Delegation);
+    }
+    let selected = Registry(&ModelSetup::ADAPTERS).prepare(&env.model_runtime, &available).map_err(|reason| match reason {
+        runtime::Unavailable::Unknown => format!("This runner does not know the model {}", env.model_runtime),
+        _ => format!("Cannot start {} with these settings ({reason:?})", env.model_runtime),
+    })?;
+    let model = selected.start(ModelSetup { env, stun, control })?;
+    if env.model_runtime != model.runtime() {
+        return Err("Inconsistent model runtime".into());
+    }
+    Ok(model)
 }
 
 /// Both transports use the same explicit credential. A new Responses conversation per
@@ -178,4 +211,23 @@ fn media_path(stun: Vec<String>, loopback: Option<IpAddr>) -> OpenPath {
         }
         Ok(Box::new(path) as Box<dyn PacketPath>)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_selects_only_installed_models_with_their_required_interfaces() {
+        use Capability::{Actions, Audio, Delegation, Surface, Video};
+        let registry = Registry(&ModelSetup::ADAPTERS);
+        assert!(registry.prepare(GPT_LIVE, &[Audio, Video]).is_ok());
+        assert!(registry.prepare(GPT_LIVE, &[Audio]).is_err());
+        assert!(registry.prepare(GROK_VOICE, &[Audio]).is_ok());
+        assert!(registry.prepare(GROK_AGENT, &[Audio]).is_err());
+        assert!(registry.prepare(GROK_AGENT, &[Audio, Delegation]).is_ok());
+        assert!(registry.prepare("SKYDIVE", &[Surface, Actions]).is_ok());
+        assert!(registry.prepare("SKYDIVE", &[Surface]).is_err());
+        assert!(registry.prepare("other", &[Surface, Actions]).is_err());
+    }
 }

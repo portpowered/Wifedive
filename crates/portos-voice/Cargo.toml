@@ -8,21 +8,11 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
-base64.workspace = true
-futures-util.workspace = true
-reqwest.workspace = true
-rustls.workspace = true
-rustls-native-certs.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tempfile.workspace = true
-uuid.workspace = true
-thiserror.workspace = true
-tokio.workspace = true
-tokio-tungstenite.workspace = true
+portos-grok.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
+serde_json.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

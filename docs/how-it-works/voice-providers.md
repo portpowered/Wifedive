@@ -1,8 +1,9 @@
 # Reusing a voice provider
 
 The desktop droid and the headless runner both open Grok calls with
-[`portos-voice`](../../crates/portos-voice/src/lib.rs). The crate depends on no Port OS
-host. It can run in a Tokio service that receives audio from a device, including a future
+[`portos-voice`](../../crates/portos-voice/src/lib.rs). This crate re-exports
+[`portos-grok`](https://github.com/portpowered/portos-rs/tree/f17a3fff2e965d798e655680eebca1c865d7541a/crates/portos-grok).
+The [shared runtime](../shared-agent-runtime-plan.md) is independent of the desktop daemon. It can run in a Tokio service that receives audio from a device, including a future
 Echo bridge. Each host keeps its existing runtime selector. GPT Live still uses Codex's
 own call path.
 
@@ -70,7 +71,7 @@ API keys keep a single 10-second limit for lookup and handshake.
 
 ## Background tasks
 
-The [Grok agent](../../crates/portos-voice/src/grok/agent.rs) uses the
+The [Grok agent](https://github.com/portpowered/portos-rs/blob/f17a3fff2e965d798e655680eebca1c865d7541a/crates/portos-grok/src/grok/agent.rs) uses the
 [Responses API](https://docs.grok.com/developers/rest-api-reference/inference/responses)
 directly. Its bounded loop uses ordinary function calls and handles empty
 reasoning content without requiring a patched Codex or a ChatGPT login.
@@ -98,7 +99,7 @@ or greeting has no such authority. The host rejects stale work before checking
 arguments, then checks device permission again at each action. When one reply
 contains both a stop and a new task, it handles the stop first.
 
-Both hosts use [`Handoff`](../../crates/portos-voice/src/handoff.rs) to quote
+Both hosts use [`Handoff`](https://github.com/portpowered/portos-rs/blob/f17a3fff2e965d798e655680eebca1c865d7541a/crates/portos-grok/src/handoff.rs) to quote
 up to 16 recent user lines within 8,000 bytes. Assistant transcripts can
 finish before playback and are excluded. Use the same timestamp for
 `Event::SpeechStarted` and its tool calls, or for a typed `Input::request`

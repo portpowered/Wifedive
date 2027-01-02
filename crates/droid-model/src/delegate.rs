@@ -317,8 +317,15 @@ impl DeviceCall {
             .unwrap_or_else(PoisonError::into_inner)
             .prompt(task, started, |at| self.device.response_permit(at) == Some(permit));
         let work = delegate(prompt, tools);
-        let work =
-            Box::pin(async move { tokio::time::timeout(Duration::from_secs(60), work).await.unwrap_or(Err(Error::AgentOutcomeUnknown)) });
+        // When both are ready the deadline wins, even if polling the next
+        // provider reply would immediately dispatch another device action.
+        let work = Box::pin(async move {
+            tokio::select! {
+                biased;
+                () = tokio::time::sleep(Duration::from_secs(60)) => Err(Error::AgentOutcomeUnknown),
+                result = work => result,
+            }
+        });
         self.job = Some(Job { id, permit, unknown_before: self.device.outcome_unknown(), work });
         None
     }
