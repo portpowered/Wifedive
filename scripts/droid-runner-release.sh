@@ -71,7 +71,7 @@ fi
 # One after the other: the mocks reuse what the runner compiled.
 "${build[@]}" --target runner -t "$tag" .
 "${build[@]}" --target mock -t "droid-mock:$commit" .
-scripts/droid-runner-container-test.sh "$tag" "droid-mock:$commit" 200
+scripts/droid-runner-container-test.sh "$tag" "droid-mock:$commit" 450
 
 if [ -z "$push" ]; then
   echo "built and tested $tag (not uploaded)"

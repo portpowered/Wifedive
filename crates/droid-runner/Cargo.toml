@@ -17,6 +17,12 @@ path = "src/bin/droid-runner.rs"
 droid-apps = { path = "../droid-apps" }
 droid-sound = { path = "../droid-sound" }
 droid-devices = { path = "../droid-devices" }
+# The apps that the agent has made for itself.
+droid-own = { path = "../droid-own" }
+# Codex makes them: the client that the desktop agent has too.
+portos-codex.workspace = true
+codex-jsonrpc.workspace = true
+codex-types.workspace = true
 # The move line, the macros and the queue that sends the moves.
 droid-moves = { path = "../droid-moves" }
 droid-model = { path = "../droid-model" }
@@ -52,7 +58,7 @@ tracing-subscriber.workspace = true
 # The voice's program runs at a lower priority than the droid. Already in Cargo.lock (skydive-roborock,
 # x11rb, tempfile); its safe API keeps this crate free of `unsafe`.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
 # Only the rehearsal (examples/visit.rs) calls OpenAI itself; already in Cargo.lock.

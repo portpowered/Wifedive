@@ -17,7 +17,7 @@ Draw (c). The page is 672 wide and 520 high, black, origin top left. Colors are 
 At most 1000 parts in one drawing. Each call has 50 ms, the script 16 MB. An error that is not caught stops the app.
 
 host:
-  now()   milliseconds since the start     time()   {year, month, day, weekday (0 is Sunday), hour, minute, second}
+  now()   milliseconds since the start     time()   {year, month, day, weekday (0 is Sunday), hour, minute, second}, in UTC. Nobody knows the local time zone: an app that shows the time of day needs buttons that move it by hours and half hours, and keeps that with save.
   sound(kind, note, waitMs)   kind: pluck, piano, beep, bell, drum, click, snare, hat, clap. note: 24 to 96 as in MIDI. It plays after waitMs (0 to 600000). Use waitMs for music, turn() is too coarse. At most 1000 waiting.
   hush()   ends this app's sounds, also the waiting ones
   save(object)   keeps up to 64 KB for the next time the app is opened     load()   the object, or null

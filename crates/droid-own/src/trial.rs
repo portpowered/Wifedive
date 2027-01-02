@@ -57,15 +57,23 @@ impl Trial {
     /// # Errors
     /// It does not load, or cannot be drawn.
     pub fn new(source: &str, home: u32) -> Result<Trial, String> {
+        Trial::with(source, home, None)
+    }
+
+    /// [`Trial::new`] of an app that has `saved` something before.
+    ///
+    /// # Errors
+    /// As [`Trial::new`].
+    pub fn with(source: &str, home: u32, saved: Option<String>) -> Result<Trial, String> {
         let home = Arc::new(PretendHome::new(home));
         let asked = Arc::new(Asked::default());
-        let app = open(source, None, &home, &asked);
+        let app = open(source, saved.clone(), &home, &asked);
         let mut trial = Trial {
             bench: Bench::new(PANEL, app),
             source: source.to_owned(),
             home,
             asked,
-            saved: None,
+            saved,
             warnings: Vec::new(),
             log: Vec::new(),
             told: 0,
@@ -246,12 +254,15 @@ fn open(source: &str, saved: Option<String>, home: &Arc<PretendHome>, asked: &Ar
 }
 
 /// The last look before an app is used: in every home each button is clicked, and it is opened again with what it
-/// kept. Answers with what looks wrong, which does not keep it from being used.
+/// kept. An app that is changed also has to open with what it has `saved` so far. Answers with what looks wrong, which does not keep it from being used.
 ///
 /// # Errors
 /// Why it cannot be used.
-pub fn try_out(source: &str) -> Result<Vec<String>, String> {
+pub fn try_out(source: &str, saved: Option<&str>) -> Result<Vec<String>, String> {
     let mut warnings = Vec::new();
+    if let Some(saved) = saved {
+        Trial::with(source, HOMES[0], Some(saved.to_owned())).map_err(|why| format!("with what the app before it saved, {why}"))?;
+    }
     for home in HOMES {
         let run = || {
             let mut trial = Trial::new(source, home)?;

@@ -27,7 +27,7 @@ macro_rules! passes {
     ($($test:ident: $name:literal),* $(,)?) => {
         $(#[test]
         fn $test() {
-            assert_eq!(try_out(app!($name)).unwrap(), Vec::<String>::new());
+            assert_eq!(try_out(app!($name), None).unwrap(), Vec::<String>::new());
         })*
     };
 }

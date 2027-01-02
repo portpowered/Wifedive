@@ -8,7 +8,7 @@ use crate::me::wrap;
 use crate::{small, typed};
 
 /// How many are on a page.
-pub(crate) const PAGE: usize = 8;
+pub const PAGE: usize = 8;
 /// In design pixels, as all here.
 const SEARCH: Rect = (12, 8, 690, 44);
 const CLEAR: Rect = (712, 8, 120, 44);
@@ -17,10 +17,10 @@ const ROW_STEP: u32 = 54;
 const PREVIOUS: Rect = (12, 502, 120, 44);
 const NEXT: Rect = (712, 502, 120, 44);
 /// The line for what there is to say.
-pub(crate) const SAID: Rect = (12, 556, 820, 100);
+pub const SAID: Rect = (12, 556, 820, 100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Pick {
+pub enum Pick {
     /// The row on the page.
     Row(usize),
     Previous,
@@ -29,14 +29,14 @@ pub(crate) enum Pick {
 }
 
 #[derive(Default)]
-pub(crate) struct Picker {
+pub struct Picker {
     search: String,
     page: usize,
 }
 
 impl Picker {
     /// The places in `names` of those that have every word of what was typed.
-    pub(crate) fn found(&self, names: &[String]) -> Vec<usize> {
+    pub fn found(&self, names: &[String]) -> Vec<usize> {
         let words: Vec<String> = self.search.split_whitespace().map(str::to_lowercase).collect();
         let has = |name: &String| {
             let name = name.to_lowercase();
@@ -52,11 +52,12 @@ impl Picker {
     }
 
     /// Which of `found` is on that row.
-    pub(crate) fn at(&self, found: &[usize], row: usize) -> Option<usize> {
+    #[must_use]
+    pub fn at(&self, found: &[usize], row: usize) -> Option<usize> {
         found.get(self.pages(found.len()).0 * PAGE + row).copied()
     }
 
-    pub(crate) fn turn(&mut self, to: Pick, found: usize) {
+    pub fn turn(&mut self, to: Pick, found: usize) {
         let (page, pages) = self.pages(found);
         match to {
             Pick::Previous => self.page = page.saturating_sub(1),
@@ -67,7 +68,7 @@ impl Picker {
     }
 
     /// Types into the search. `true` when Enter was among it.
-    pub(crate) fn write(&mut self, text: &str) -> bool {
+    pub fn write(&mut self, text: &str) -> bool {
         self.page = 0;
         for (words, back) in typed(text) {
             self.search.extend(words.chars().filter(|c| !c.is_control()));
@@ -78,7 +79,7 @@ impl Picker {
         text.contains('\n')
     }
 
-    pub(crate) fn draw(&self, s: Scale, canvas: &mut Canvas<'_>, names: &[String], hint: &str) -> Hits<Pick> {
+    pub fn draw(&self, s: Scale, canvas: &mut Canvas<'_>, names: &[String], hint: &str) -> Hits<Pick> {
         let mut hits = Hits::new();
         let found = self.found(names);
         let (page, pages) = self.pages(found.len());
@@ -111,12 +112,12 @@ impl Picker {
 }
 
 /// Writes `text` in lines at the top of `r`, in design pixels, and as many as fit.
-pub(crate) fn say(s: Scale, canvas: &mut Canvas<'_>, r: Rect, color: Color, text: &str) {
+pub fn say(s: Scale, canvas: &mut Canvas<'_>, r: Rect, color: Color, text: &str) {
     lines(s, canvas, r, color, text, false);
 }
 
 /// [`say`], but of a text that is too long its end.
-pub(crate) fn tail(s: Scale, canvas: &mut Canvas<'_>, r: Rect, color: Color, text: &str) {
+pub fn tail(s: Scale, canvas: &mut Canvas<'_>, r: Rect, color: Color, text: &str) {
     lines(s, canvas, r, color, text, true);
 }
 

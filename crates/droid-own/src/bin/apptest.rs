@@ -32,7 +32,7 @@ fn main() -> ExitCode {
 /// Answers with how many warnings there were.
 fn run(source: &str, steps: &[String]) -> Result<usize, String> {
     if steps == ["all"] {
-        let warnings = try_out(source)?;
+        let warnings = try_out(source, None)?;
         for warning in &warnings {
             println!("warning {warning}");
         }

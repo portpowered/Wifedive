@@ -54,7 +54,7 @@ pub struct Parts {
     pub saved: Option<String>,
     pub home: Arc<dyn Home>,
     pub asks: Arc<dyn Asks>,
-    /// The time of day where the owner lives.
+    /// The time of day, in world time.
     pub wall: Arc<dyn Fn() -> Wall + Send + Sync>,
 }
 
@@ -74,6 +74,7 @@ enum State {
     Failed(String, bool),
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "independent facts about one app, not one state")]
 pub struct OwnApp {
     scale: Scale,
     parts: Parts,
@@ -92,6 +93,8 @@ pub struct OwnApp {
     band: Band,
     question: Option<(Duration, Option<Reply<Answer>>)>,
     saved: Option<String>,
+    /// It has drawn its page once.
+    drawn: bool,
 }
 
 impl OwnApp {
@@ -113,6 +116,7 @@ impl OwnApp {
             turn_at: Duration::ZERO,
             question: None,
             saved: None,
+            drawn: false,
         }
     }
 
@@ -136,6 +140,23 @@ impl OwnApp {
     #[must_use]
     pub fn failed(&self) -> Option<&str> {
         if let State::Failed(why, _) = &self.state { Some(why) } else { None }
+    }
+
+    /// Whether it has started and drawn its page, or why it never will.
+    pub(crate) fn started(&self) -> Option<Result<(), &str>> {
+        match &self.state {
+            State::Failed(why, _) => Some(Err(why)),
+            _ => self.drawn.then_some(Ok(())),
+        }
+    }
+
+    /// Takes what `old` keeps, to start with. `false` once it has started.
+    pub(crate) fn follows(&mut self, old: &OwnApp) -> bool {
+        let waits = matches!(self.state, State::Waiting(_));
+        if waits {
+            self.parts.saved.clone_from(&old.parts.saved);
+        }
+        waits
     }
 
     /// What looks wrong so far, and how long its slowest call took.
@@ -266,7 +287,10 @@ impl OwnApp {
             self.act(effect, host);
         }
         match outcome.page {
-            Ok(Some(page)) => self.page = page,
+            Ok(Some(page)) => {
+                self.page = page;
+                self.drawn = true;
+            }
             Ok(None) => self.stale = true,
             Err(why) => self.fail(why, true, host),
         }

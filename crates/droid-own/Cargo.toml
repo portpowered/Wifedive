@@ -21,7 +21,10 @@ droid-sound = { path = "../droid-sound" }
 # Runs the scripts: QuickJS, built from the C source in the crate. It reaches no file, network or clock by
 # itself, and has limits for time, memory and stack. Only here, so that the desktop app is built without it.
 rquickjs = { version = "0.15", default-features = false, features = ["std"] }
+serde.workspace = true
 serde_json.workspace = true
+# When an app was made, and how many were today; as in droid-runner.
+time = { version = "0.3", default-features = false, features = ["std", "parsing", "formatting"] }
 
 [lints]
 workspace = true

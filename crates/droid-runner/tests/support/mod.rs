@@ -21,12 +21,14 @@ use droid_devices::Bounds;
 use droid_model::{Effort, GptLiveModel, Model, Stop, Timing, UdpPath};
 use droid_moves::builtins;
 use droid_moves::line::Limits;
+use droid_own::{Kept, Maker, MyApps, Shelf, Version};
 use droid_runner::apps::{BAR, Tab, tabs};
 use droid_runner::controls::Clock;
 use droid_runner::log::{Log, LogFormat};
 use droid_runner::macros::Book;
 use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::relay::RelayConfig;
+use droid_runner::serve::builder::NoBuilder;
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::{Event, EventKind, Folder, Save};
 use droid_runner::serve::instructions::Replaced;
@@ -172,6 +174,8 @@ pub struct Plan {
     pub allow_movement: bool,
     pub allow_talkback: bool,
     pub driver: Option<Arc<dyn droid_devices::DeviceDriver>>,
+    /// Makes the apps that the droid asks for; without one none are made.
+    pub maker: Option<Arc<dyn Maker>>,
 }
 
 impl Default for Plan {
@@ -196,6 +200,7 @@ impl Default for Plan {
             allow_movement: false,
             allow_talkback: false,
             driver: None,
+            maker: None,
         }
     }
 }
@@ -240,6 +245,7 @@ impl Rig {
             allow_movement: plan.allow_movement,
             allow_talkback: plan.allow_talkback,
             voice_folder: None,
+            builder_folder: None,
             microphone: plan.microphone,
             recording: !plan.talks,
             loopback: Some(std::net::Ipv4Addr::LOCALHOST.into()),
@@ -281,6 +287,7 @@ impl Rig {
             model: plan.voice_model.clone().unwrap_or_else(|| if plan.talks { talking(&rig.port_os) } else { Arc::new(rig.model.clone()) }),
             driver: plan.driver.clone().unwrap_or_else(|| Arc::new(rig.device.clone())),
             home: Arc::clone(&rig.street) as _,
+            maker: plan.maker.clone().unwrap_or_else(|| Arc::new(NoBuilder)),
             voice: plan.speaks.then(|| Arc::new(rig.voice.clone()) as Arc<dyn Voice>),
             journal,
             time,
@@ -457,6 +464,7 @@ impl Rig {
     /// The model opens `tab`.
     pub fn opens(&self, tab: Tab) {
         let on = |tab: Tab| match &self.env.apps {
+            Some(apps) if tab == Tab::Own => apps.iter().any(|app| app == "OWN"),
             Some(apps) => apps.contains(&tab.label().to_uppercase()),
             None => matches!(tab, Tab::Midi | Tab::Notes),
         };
@@ -584,6 +592,10 @@ pub fn neighbours() -> Arc<Street> {
     street
 }
 
+/// An app that the droid had made: it counts the clicks on its button and keeps how many.
+pub const COUNTER: &str =
+    "// Counter\nlet n = host.load() || 0;\napp = { draw(c) { c.button('More', 10, 10, 200, 60) }, press() { host.save(++n) } };";
+
 /// Where the button of that name is on `tab`, as the tab begins; also one that is there once New is clicked, or the
 /// first person or device.
 pub fn place(tab: Tab, name: &str) -> (u32, u32) {
@@ -619,6 +631,25 @@ pub fn place(tab: Tab, name: &str) -> (u32, u32) {
                 bench.click("Lamp");
                 bench.place(name)
             })
+        }
+        Tab::Own => {
+            let (tell, found) = std::sync::mpsc::channel();
+            let version = Version::new("Counter", "count".into(), COUNTER.into(), time::OffsetDateTime::UNIX_EPOCH);
+            let app = Kept { folder: "0001-counter".into(), versions: [(1, version)].into(), data: None };
+            tell.send(Ok(Shelf { apps: vec![app], ..Shelf::default() })).unwrap();
+            let now = Arc::new(|| time::OffsetDateTime::UNIX_EPOCH);
+            let given = droid_own::Given { found, maker: Arc::new(NoBuilder), home: None, now };
+            let mut bench = Bench::new(scale, MyApps::new(scale, given));
+            bench.run_ms(1000);
+            if bench.place(name).is_none() {
+                bench.click(if name == "Build" { "New app" } else { "Counter" });
+            }
+            let deadline = Instant::now() + DEADLINE;
+            while bench.place(name).is_none() && Instant::now() < deadline {
+                bench.run_ms(40);
+                std::thread::sleep(Duration::from_millis(1)); // a poll interval inside a deadline loop
+            }
+            bench.place(name)
         }
         Tab::Me => Bench::new(scale, MeApp::new(Running::default(), Arc::new(Drawer::default()))).place(name),
     };

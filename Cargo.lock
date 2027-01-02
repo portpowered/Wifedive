@@ -1192,7 +1192,9 @@ dependencies = [
  "droid-devices",
  "droid-sound",
  "rquickjs",
+ "serde",
  "serde_json",
+ "time",
 ]
 
 [[package]]
@@ -1205,14 +1207,18 @@ dependencies = [
  "droid-devices",
  "droid-model",
  "droid-moves",
+ "droid-own",
  "droid-sound",
  "flate2",
  "opus",
  "portos-cloud",
+ "portos-codex",
  "portos-config",
  "portos-inference",
+ "portos-jsonrpc 0.1.0",
  "portos-jsonrpc 0.9.0",
  "portos-testkit",
+ "portos-types",
  "portos-voice",
  "reqwest",
  "rustix",
@@ -3384,7 +3390,7 @@ dependencies = [
 [[package]]
 name = "portos-codex"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+source = "git+https://github.com/portpowered/portos-rs?rev=8cc309e7bdceaf68133a6925f9004423300e594e#8cc309e7bdceaf68133a6925f9004423300e594e"
 dependencies = [
  "portos-jsonrpc 0.1.0",
  "portos-types",
@@ -3445,7 +3451,7 @@ dependencies = [
 [[package]]
 name = "portos-grok"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+source = "git+https://github.com/portpowered/portos-rs?rev=8cc309e7bdceaf68133a6925f9004423300e594e#8cc309e7bdceaf68133a6925f9004423300e594e"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3466,7 +3472,7 @@ dependencies = [
 [[package]]
 name = "portos-inference"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+source = "git+https://github.com/portpowered/portos-rs?rev=8cc309e7bdceaf68133a6925f9004423300e594e#8cc309e7bdceaf68133a6925f9004423300e594e"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -3484,7 +3490,7 @@ dependencies = [
 [[package]]
 name = "portos-jsonrpc"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+source = "git+https://github.com/portpowered/portos-rs?rev=8cc309e7bdceaf68133a6925f9004423300e594e#8cc309e7bdceaf68133a6925f9004423300e594e"
 dependencies = [
  "serde",
  "serde_json",
@@ -3796,7 +3802,7 @@ dependencies = [
 [[package]]
 name = "portos-types"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+source = "git+https://github.com/portpowered/portos-rs?rev=8cc309e7bdceaf68133a6925f9004423300e594e#8cc309e7bdceaf68133a6925f9004423300e594e"
 dependencies = [
  "schemars",
  "serde",

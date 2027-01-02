@@ -9,6 +9,7 @@ use std::time::Duration;
 use droid_devices::portos::EndpointMessenger;
 use droid_devices::{OpenPath, PortOsDriver};
 use droid_model::{Credentials, GptLiveModel, Model, SkydiveAccess, SkydiveModel, Stop, VoiceModel};
+use droid_own::Maker;
 use portos_cloud::agent_runs::{ControlPlane, Exit, ExitReason, HttpControlPlane, Report, RunStatus};
 use portos_cloud::controller::BlockingController;
 use portos_config::model::DeviceClientSection;
@@ -16,6 +17,8 @@ use portos_inference::runtime::{self, Adapter, Capability, Registry};
 use portos_voice::grok;
 use skydive_rtc::{PacketPath, UdpPath};
 
+use super::builder::terminal::Walls;
+use super::builder::{Builder, Limits, NoBuilder, Workshop};
 use super::env::{GPT_LIVE, GROK_AGENT, GROK_VOICE, GrokAuth, GrokSettings, RunEnv};
 use super::journal::Journal;
 use super::outside::PortOsHome;
@@ -87,7 +90,20 @@ fn deps(env: &RunEnv, options: Options, stop: Stop, control: Arc<dyn ControlPlan
     };
     let voice = voice(env, &options.work);
     let model = model(env, options.stun, &control)?;
-    Ok(Deps { control, model, driver: Arc::new(driver), home, voice, journal, time, stop, work: options.work, records: options.records })
+    let maker = maker(env, &options.work);
+    Ok(Deps {
+        control,
+        model,
+        driver: Arc::new(driver),
+        home,
+        maker,
+        voice,
+        journal,
+        time,
+        stop,
+        work: options.work,
+        records: options.records,
+    })
 }
 
 /// The droid's voice. One that cannot be used is no reason not to run.
@@ -103,6 +119,28 @@ fn voice(env: &RunEnv, work: &Path) -> Option<Arc<dyn Voice>> {
             None
         }
     }
+}
+
+/// Who makes the agent's own apps: on its own account, where that can be done.
+fn maker(env: &RunEnv, work: &Path) -> Arc<dyn Maker> {
+    // Nobody is to be told that it is missing where nothing asks for it.
+    let wanted = env.apps.iter().flatten().any(|app| app == "OWN");
+    let signed_in = env.loopback.is_none() && !env.chatgpt_token.is_empty();
+    let Some(folder) = env.builder_folder.as_ref().filter(|_| wanted && signed_in) else { return Arc::new(NoBuilder) };
+    let Some(walls) = Walls::here() else {
+        tracing::error!("nothing can be built: this container may not start sandboxes");
+        return Arc::new(NoBuilder);
+    };
+    Arc::new(Builder::new(Workshop {
+        program: folder.join("codex-app-server"),
+        walls,
+        root: folder.join("root"),
+        work: work.join("builder"),
+        token: env.chatgpt_token.clone(),
+        account: env.chatgpt_account.clone(),
+        settings: Vec::new(),
+        limits: Limits::default(),
+    }))
 }
 
 struct ModelSetup<'a> {

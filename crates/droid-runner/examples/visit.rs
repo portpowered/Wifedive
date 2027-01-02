@@ -18,6 +18,7 @@ use droid_apps::bench::Street;
 use droid_model::{GptLiveModel, ModelError, PlaceCall, PlacedCall, Stop};
 use droid_runner::SystemClock;
 use droid_runner::log::{Log, LogFormat};
+use droid_runner::serve::builder::NoBuilder;
 use droid_runner::serve::env::RunEnv;
 use droid_runner::serve::folder::Folder;
 use droid_runner::serve::instructions::Replaced;
@@ -221,6 +222,7 @@ fn run_env(plan: &Value, folder: &Path, now: OffsetDateTime, max_time: Duration)
         allow_movement: false,
         allow_talkback: false,
         voice_folder: None,
+        builder_folder: None,
         microphone: true,
         recording: false,
         loopback: None,
@@ -275,6 +277,7 @@ fn main() {
         control,
         driver: Arc::new(device.clone()),
         home: Arc::new(Street::default()),
+        maker: Arc::new(NoBuilder),
         voice: None,
         journal,
         time,

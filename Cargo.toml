@@ -10,9 +10,18 @@ repository = "https://github.com/portpowered/portos-wifedive"
 rust-version = "1.100"
 
 [workspace.dependencies]
-# Keep all portos-rs packages on one revision, including Codex in portos-agent.
-portos-inference = { git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a", features = ["live"] }
-portos-grok = { git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a" }
+# Keep all portos-rs packages on one revision.
+portos-inference = { git = "https://github.com/portpowered/portos-rs", rev = "8cc309e7bdceaf68133a6925f9004423300e594e", features = ["live"] }
+portos-grok = { git = "https://github.com/portpowered/portos-rs", rev = "8cc309e7bdceaf68133a6925f9004423300e594e" }
+# The Codex app-server client (child launcher, typed calls and events) shared
+# with Echo and the other Port OS harnesses, instead of a copy of our own.
+# A git dependency because portos-rs is not published; pinned to a commit.
+portos-codex = { git = "https://github.com/portpowered/portos-rs", rev = "8cc309e7bdceaf68133a6925f9004423300e594e" }
+# portos-codex's JSON-RPC layer, for its `Message` and `Error` types. It has the
+# same package name as this workspace's `crates/portos-jsonrpc` but another
+# source, so it is renamed here; both are in the build. And its `Secret`.
+codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowered/portos-rs", rev = "8cc309e7bdceaf68133a6925f9004423300e594e" }
+codex-types = { package = "portos-types", git = "https://github.com/portpowered/portos-rs", rev = "8cc309e7bdceaf68133a6925f9004423300e594e" }
 portos-voice = { path = "crates/portos-voice" }
 portos-jsonrpc = { path = "crates/portos-jsonrpc" }
 portos-domain = { path = "crates/portos-domain" }

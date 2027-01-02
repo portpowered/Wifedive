@@ -66,7 +66,7 @@ impl Page {
 
     fn color(&mut self, text: &str) -> Color {
         color(text).unwrap_or_else(|| {
-            self.warn(format!("{text:?} is not a color like \"#ffc800\""));
+            self.warn(format!("{:?} is not a color like \"#ffc800\"", short(text)));
             NO_COLOR
         })
     }

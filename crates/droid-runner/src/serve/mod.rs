@@ -16,6 +16,7 @@
 //! moves itself.
 
 mod agent;
+pub mod builder;
 pub mod device;
 mod ending;
 pub mod env;
@@ -25,6 +26,7 @@ pub mod instructions;
 pub mod journal;
 mod keeper;
 mod outside;
+mod own;
 pub mod pocket;
 pub mod profile;
 pub mod real;
@@ -52,6 +54,7 @@ use droid_apps::notes::Found;
 use droid_apps::{me, midi};
 use droid_devices::{DeviceDriver, Robot as _};
 use droid_model::{CallSetup, Effort, EndKind, Ended, Frames, Model, Size, Stop, Writes};
+use droid_own::Maker;
 use portos_cloud::agent_runs::{
     ControlPlane, DesiredState, Directions, Exit, ExitReason, RunCallError, RunStatus, TaskStatus, ViewerOffer,
 };
@@ -162,6 +165,8 @@ pub struct Deps {
     pub driver: Arc<dyn DeviceDriver>,
     /// The owner's other devices and address book, for the tabs that reach them.
     pub home: Arc<dyn Home>,
+    /// Makes the agent's own apps, when its owner lets it have some.
+    pub maker: Arc<dyn Maker>,
     /// Says aloud what the model writes; without one the droid is silent, and is told so.
     pub voice: Option<Arc<dyn Voice>>,
     pub journal: Journal,
@@ -254,6 +259,7 @@ struct Kept {
     notebook: Option<Found>,
     messages: Option<home::Found>,
     devices: Option<home::Found>,
+    own: Option<droid_own::Given>,
     /// How loud the agent is on this device, in percent.
     volume: u32,
     /// When the session began, if an earlier run did that.
@@ -299,6 +305,7 @@ struct Run<'a> {
     camera: CameraWatch,
     call: CallWatch,
     home: Arc<dyn Home>,
+    maker: Arc<dyn Maker>,
     voice: Option<Arc<dyn Voice>>,
     hearing: Hearing,
     frames: Frames,
@@ -374,7 +381,7 @@ struct Run<'a> {
 
 impl<'a> Run<'a> {
     fn new(env: &'a RunEnv, deps: Deps, reporter: Reporter, folder: Folder, keeper: Keeper) -> Run<'a> {
-        let Deps { control, model, driver, home, voice, journal, time, stop, work, records } = deps;
+        let Deps { control, model, driver, home, maker, voice, journal, time, stop, work, records } = deps;
         let now = time.now();
         let (_, frames) = droid_model::surface(PANEL);
         let saved = Arc::new(Saved::new(Arc::clone(&control), journal.clone()));
@@ -385,6 +392,7 @@ impl<'a> Run<'a> {
             camera: CameraWatch::new(driver, now),
             call: CallWatch::new(Arc::clone(&model)),
             home,
+            maker,
             voice,
             hearing,
             talks: !model.calls_again(),
@@ -502,14 +510,14 @@ impl<'a> Run<'a> {
 
     /// Reads what the apps that are on have kept. The file of one that is off is left alone.
     fn open_tabs(&mut self) {
-        const APPS: [&str; 4] = ["MIDI", "NOTES", "MESSAGES", "DEVICES"];
+        const APPS: [&str; 5] = ["MIDI", "NOTES", "MESSAGES", "DEVICES", "OWN"];
         /// Those that a droid has unless its owner turns them off. What reaches people and the home is only for one whose
-        /// owner has turned it on.
+        /// owner has turned it on, and so is what is built on the owner's account.
         const USUAL: [&str; 2] = ["MIDI", "NOTES"];
         for name in self.env.apps.iter().flatten().filter(|name| !APPS.contains(&name.as_str())) {
             tracing::warn!(name, "an app that this version does not have is left out");
         }
-        let [midi, notes, messages, devices] = APPS.map(|app| match &self.env.apps {
+        let [midi, notes, messages, devices, own] = APPS.map(|app| match &self.env.apps {
             Some(on) => on.iter().any(|name| name == app),
             None => USUAL.contains(&app),
         });
@@ -518,6 +526,7 @@ impl<'a> Run<'a> {
             notebook: notes.then(|| self.open_notebook()),
             messages: messages.then(|| self.open_marks(Tab::Messages)),
             devices: devices.then(|| self.open_marks(Tab::Devices)),
+            own: own.then(|| self.open_own(devices)),
             volume: self.folder.volume(&self.env.endpoint_id),
             began: self.folder.session_began().and_then(|day| parse(&day)),
         });
@@ -537,6 +546,25 @@ impl<'a> Run<'a> {
                 Err("Your pads and patterns could not be read. They are safe, but nothing here is saved in this session.".to_owned())
             }
         }
+    }
+
+    /// The agent's own apps, which are read while it begins: they are many files.
+    fn open_own(&self, devices: bool) -> droid_own::Given {
+        let (tell, found) = channel();
+        let (root, run, time) = (self.folder.root().to_owned(), self.env.run_number, self.time.clone());
+        let read = move || {
+            let shelf = own::read(&root, run).map_err(|e| {
+                tracing::warn!(error = %e, "the agent's own apps could not be read: none are made in this run");
+                "the folder did not answer".to_owned()
+            });
+            let _ = tell.send(shelf);
+        };
+        // When it cannot be started the tab hears that nobody reads them.
+        if let Err(e) = std::thread::Builder::new().name("droid-own-apps".into()).spawn(read) {
+            tracing::error!(error = %e, "the agent's own apps are not read: a thread could not be started");
+        }
+        let home = devices.then(|| Arc::clone(&self.home));
+        droid_own::Given { found, maker: Arc::clone(&self.maker), home, now: Arc::new(move || time.day()) }
     }
 
     fn open_marks(&self, tab: Tab) -> home::Found {
@@ -935,7 +963,7 @@ impl<'a> Run<'a> {
                 .inspect_err(|e| tracing::error!(error = %e, "the droid cannot speak: a thread could not be started"))
                 .ok()
         });
-        if let Some(Kept { midi, notebook, messages, devices, volume, began }) = self.kept.take() {
+        if let Some(Kept { midi, notebook, messages, devices, own, volume, began }) = self.kept.take() {
             let running = self.running(&app, speech.is_some());
             let before = began.map_or(self.time.now(), |day| self.time.since(day));
             app.offer_apps(
@@ -945,6 +973,7 @@ impl<'a> Run<'a> {
                     notebook,
                     messages,
                     devices,
+                    own,
                     home: Arc::clone(&self.home),
                     voice: speech.is_some(),
                     volume,
@@ -1445,6 +1474,10 @@ impl<'a> Run<'a> {
     }
 
     fn check_time(&mut self, now: Duration) -> Result<(), End> {
+        if self.live.as_ref().is_some_and(|live| live.app.making()) {
+            // It waits for that, and ends by itself after some minutes.
+            self.active_at = now;
+        }
         let quiet = now.saturating_sub(self.active_at);
         let (warn, leave) = self.before_the_end();
         if now + leave >= self.due.session_ends {
@@ -1528,6 +1561,8 @@ impl<'a> Run<'a> {
         if !self.keeper.idle() {
             return;
         }
+        // What was made took minutes: it is written at once.
+        self.save_own(false);
         if now >= self.due.events {
             self.due.events = now + EVENTS_EVERY;
             self.write_events();
@@ -1593,6 +1628,7 @@ impl<'a> Run<'a> {
                 });
             }
         }
+        self.save_own(true);
         let Some(book) = app.notebook_changes() else { return };
         let (local, journal) = (self.memory.join(NOTEBOOK), self.journal.clone());
         self.keeper.run(move |folder| {
@@ -1602,6 +1638,23 @@ impl<'a> Run<'a> {
             }
             if app.notebook_stored(saved.is_ok()) {
                 journal.note(EventKind::Error, "The notebook could not be saved", None);
+            }
+        });
+    }
+
+    /// Writes the agent's own apps; with `all` also what they keep.
+    fn save_own(&mut self, all: bool) {
+        let Some(app) = self.live.as_ref().filter(|_| self.in_charge).map(|live| Arc::clone(&live.app)) else { return };
+        let changes = app.own_changes(all);
+        if changes.is_empty() {
+            return;
+        }
+        self.keeper.run(move |folder| {
+            for change in changes {
+                if let Err(e) = own::write(folder.root(), &change) {
+                    tracing::warn!(error = %e, "an app of the agent's own could not be written");
+                    app.own_unwritten(change);
+                }
             }
         });
     }

@@ -44,6 +44,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    keep_to_itself();
     let (stun, log, loopback) = match Args::parse().command {
         Command::Serve { stun, log, loopback } => (stun, log, loopback),
         Command::Instructions => {
@@ -88,6 +89,14 @@ fn main() -> ExitCode {
         log.warn("records", "the end of the log is not in the agent's folder");
     }
     if worked(&exit) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}
+
+/// Keeps what this program has in its memory and was started with from other programs of the same user: the builder's.
+fn keep_to_itself() {
+    #[cfg(target_os = "linux")]
+    if let Err(e) = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable) {
+        eprintln!("other programs may look into this one: {e}");
+    }
 }
 
 /// Whether the run ended as runs do: the container's host shows the others as failed.

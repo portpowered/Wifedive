@@ -42,7 +42,13 @@ impl RunTime {
     /// The time of day, as Port OS writes it.
     #[must_use]
     pub fn stamp(&self) -> String {
-        (self.zero + self.now()).replace_nanosecond(0).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
+        self.day().replace_nanosecond(0).ok().and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
+    }
+
+    /// The time of day, in world time.
+    #[must_use]
+    pub fn day(&self) -> OffsetDateTime {
+        self.zero + self.now()
     }
 
     /// Where a time of day is on the run's clock; zero for one before the run.
@@ -54,7 +60,7 @@ impl RunTime {
     /// How long ago a time of day was; zero for one to come.
     #[must_use]
     pub fn since(&self, day: OffsetDateTime) -> Duration {
-        (self.zero + self.now() - day).try_into().unwrap_or(Duration::ZERO)
+        (self.day() - day).try_into().unwrap_or(Duration::ZERO)
     }
 }
 

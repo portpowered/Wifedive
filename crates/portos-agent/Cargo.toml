@@ -43,14 +43,9 @@ rustfft = "6"
 # dictionaries compiled in: portos-echo's echo-ruby, vendored (no new
 # third-party crates).
 portos-ruby.workspace = true
-# The Codex app-server client (child launcher, typed calls and events) shared
-# with Echo and the other Port OS harnesses, instead of a copy of our own.
-# A git dependency because portos-rs is not published; pinned to a commit.
-portos-codex = { git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a" }
-# portos-codex's JSON-RPC layer, for its `Message` and `Error` types. It has the
-# same package name as this workspace's `crates/portos-jsonrpc` but another
-# source, so it is renamed here; both are in the build.
-codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a" }
+# The Codex app-server client, and its JSON-RPC layer.
+portos-codex.workspace = true
+codex-jsonrpc.workspace = true
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }

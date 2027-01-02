@@ -15,6 +15,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::IntoArgs;
 use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Object, Persistent, Runtime};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use crate::allowed::allowed;
 use crate::house::Readings;
@@ -37,7 +38,7 @@ const LONGEST_BODY: usize = 1000;
 /// As much of an error as is shown and written down.
 const LONGEST_ERROR: usize = 600;
 
-/// The time of day where the owner lives.
+/// The time of day, in world time: nobody tells a droid where it lives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wall {
     pub year: i32,
@@ -49,6 +50,20 @@ pub struct Wall {
     pub hour: u8,
     pub minute: u8,
     pub second: u8,
+}
+
+impl From<OffsetDateTime> for Wall {
+    fn from(at: OffsetDateTime) -> Wall {
+        Wall {
+            year: at.year(),
+            month: at.month().into(),
+            day: at.day(),
+            weekday: at.weekday().number_days_from_sunday(),
+            hour: at.hour(),
+            minute: at.minute(),
+            second: at.second(),
+        }
+    }
 }
 
 /// What is known when a call begins.
@@ -213,7 +228,11 @@ impl Engine {
 fn said(thrown: CaughtError<'_>) -> String {
     match thrown {
         // With no memory left there is no error either.
-        CaughtError::Value(value) if value.is_null() => "out of memory".into(),
+        CaughtError::Value(value) if value.is_null() => "out of memory, or null was thrown".into(),
+        CaughtError::Value(value) => match value.as_string().and_then(|text| text.to_string().ok()) {
+            Some(text) => text,
+            None => format!("{} was thrown, which is no Error", value.type_name()),
+        },
         thrown => thrown.to_string().trim().to_owned(),
     }
 }
@@ -259,7 +278,7 @@ impl Io {
     fn read(&self, id: String) -> String {
         let world = self.world.borrow();
         if !world.devices.iter().any(|d| d.id == id) {
-            self.warn(format!("host.read: there is no device {id:?}"));
+            self.warn(format!("host.read: there is no device {:?}", short(&id)));
             return "{}".into();
         }
         let known = world.readings.get(&id).map_or_else(|| "null".to_owned(), |known| json!(known).to_string());
