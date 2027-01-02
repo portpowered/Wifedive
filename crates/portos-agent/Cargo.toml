@@ -20,6 +20,7 @@ path = "src/bin/avatar.rs"
 # with the workspace. The counter never stores audio or account information.
 time = { version = "0.3", default-features = false, features = ["std"] }
 tempfile.workspace = true
+portos-inference.workspace = true
 portos-voice.workspace = true
 portos-local-mcp.workspace = true
 futures-util.workspace = true
@@ -45,11 +46,11 @@ portos-ruby.workspace = true
 # The Codex app-server client (child launcher, typed calls and events) shared
 # with Echo and the other Port OS harnesses, instead of a copy of our own.
 # A git dependency because portos-rs is not published; pinned to a commit.
-portos-codex = { git = "https://github.com/portpowered/portos-rs", rev = "2595a60657ac3796358b6de67aada931abb9e00c" }
+portos-codex = { git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a" }
 # portos-codex's JSON-RPC layer, for its `Message` and `Error` types. It has the
 # same package name as this workspace's `crates/portos-jsonrpc` but another
 # source, so it is renamed here; both are in the build.
-codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowered/portos-rs", rev = "2595a60657ac3796358b6de67aada931abb9e00c" }
+codex-jsonrpc = { package = "portos-jsonrpc", git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a" }
 
 [dev-dependencies]
 portos-testkit = { workspace = true, features = ["skydive"] }

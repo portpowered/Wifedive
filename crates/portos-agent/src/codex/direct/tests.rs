@@ -16,7 +16,16 @@ async fn restart_retires_all_in_flight_direct_call_state() {
     let (child, io) = launch.start(launch.deadlines.initialize).await.unwrap();
     let (forward, _events) = mpsc::unbounded_channel();
     let (answers, _replies) = mpsc::unbounded_channel();
-    let tools = Tools { usage: None, camera: None, gestures: None, surfaces: None, hang_up: true, answers, generation: 0 };
+    let tools = Tools {
+        calls: portos_inference::CallLedger::default(),
+        usage: None,
+        camera: None,
+        gestures: None,
+        surfaces: None,
+        hang_up: true,
+        answers,
+        generation: 0,
+    };
     let mut owner = Owner::new(launch, child, io, forward, tools, watch::channel(0).0);
     owner.direct = true;
     owner.direct_screen = true;

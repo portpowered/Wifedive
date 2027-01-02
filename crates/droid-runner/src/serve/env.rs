@@ -29,11 +29,11 @@ fn wrong(variable: &'static str, problem: impl Into<String>) -> EnvError {
 }
 
 /// The runtime whose calls Port OS places.
-pub const GPT_LIVE: &str = "GPT_LIVE";
+pub const GPT_LIVE: &str = portos_inference::runtime::GPT_LIVE.id;
 /// An audio-only session authenticated by the runner.
-pub const GROK_VOICE: &str = "GROK_VOICE";
+pub const GROK_VOICE: &str = portos_inference::runtime::GROK_VOICE.id;
 /// One visit with voice, on-demand camera images and bounded controls.
-pub const GROK_AGENT: &str = "GROK_AGENT";
+pub const GROK_AGENT: &str = portos_inference::runtime::GROK_AGENT.id;
 
 #[derive(Clone)]
 pub struct GrokSettings {

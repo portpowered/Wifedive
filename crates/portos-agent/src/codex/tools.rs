@@ -160,13 +160,24 @@ pub(super) fn camera_answer(picture: Result<Vec<u8>, RpcError>) -> Value {
     }
 }
 
+// Realtime calls can arrive without a turn/started notification. The owner
+// has already checked the thread. Keep every (turn, call) pair until it retires.
+// Length-prefix the turn so opaque IDs with separators cannot alias.
+fn reserve(calls: &mut portos_inference::CallLedger, params: &Value) -> bool {
+    let id = |key: &str| {
+        params.get(key).and_then(Value::as_str).filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+    };
+    let (Some(turn), Some(call)) = (id("turnId"), id("callId")) else { return false };
+    calls.len() < 4096 && calls.reserve(&format!("{}:{turn}{call}", turn.len()))
+}
+
 /// A message no call is waiting for: a surface, `camera` or `gesture` tool call is
 /// answered, any other request is refused, a notification the droid acts on
 /// is passed on. `wait` is false while a text turn holds the IO: a tool
 /// that must wait for the page answers at once that it cannot.
 pub(super) fn aside(
     forward: &mpsc::UnboundedSender<BrainEvent>,
-    tools: &Tools,
+    tools: &mut Tools,
     wait: bool,
     thread: Option<&str>,
     io: &mut CodexIo,
@@ -179,6 +190,17 @@ pub(super) fn aside(
         && thread.is_none_or(|id| params.get("threadId").and_then(Value::as_str) != Some(id))
     {
         client::refuse_requests(io, message);
+        return;
+    }
+    if let Message::Request { id, method, params } = &message
+        && method == "item/tool/call"
+        && !reserve(&mut tools.calls, params)
+    {
+        let _ = io.respond(
+            id,
+            &json!({"success":false, "contentItems":[{"type":"inputText",
+            "text":"Tool request refused. An earlier call may have acted. Verify its outcome before repeating."}]}),
+        );
         return;
     }
     if answer_tool(forward, tools, wait, io, &message) {
@@ -296,4 +318,22 @@ fn answer_tool(forward: &mpsc::UnboundedSender<BrainEvent>, tools: &Tools, wait:
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_replay_is_scoped_to_a_turn_within_one_thread() {
+        let mut calls = portos_inference::CallLedger::default();
+        let first = json!({"turnId":"a:b","callId":"c"});
+        assert!(reserve(&mut calls, &first));
+        assert!(!reserve(&mut calls, &first));
+        assert!(reserve(&mut calls, &json!({"turnId":"a","callId":"b:c"})));
+        assert!(reserve(&mut calls, &json!({"turnId":"next","callId":"c"})));
+        assert!(!reserve(&mut calls, &json!({"turnId":"next"})));
+        assert!(!reserve(&mut calls, &json!({"turnId":"","callId":"c"})));
+        assert_eq!(calls.len(), 3);
+    }
 }

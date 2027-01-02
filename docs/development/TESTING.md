@@ -206,15 +206,17 @@ absolute path of a signed-in profile's private directory and run
 The other ignored agent test sends a billable synthetic image and tool task.
 Do not run the ignored suite indiscriminately.
 
-Build the workspace before the process tests. Use `cargo test -p portos-voice` for synthetic
-session, device grant and refresh tests. The avatar browser test (`cargo test -p portos-agent --test pcm`)
+Build the workspace before the process tests. For synthetic sessions, agent turns, device grants and refresh,
+check out the [shared workspace](https://github.com/portpowered/portos-rs/tree/f17a3fff2e965d798e655680eebca1c865d7541a)
+and run `cargo test -p portos-inference -p portos-grok --all-features` there.
+Desktop retains the opt-in live integration tests in `portos-voice`. The avatar browser test (`cargo test -p portos-agent --test pcm`)
 uses a synthetic microphone and verifies playback, interruption, reconnect and teardown.
 `cargo test -p droid-runner --test talking audio_only` exercises the same provider boundary through
 a simulated device. Neither path needs a user account.
 
 To enable device authorization, set `PORTOS_XAI_CLIENT_ID` to the registered public client ID
 **when building** the tray, CLI and worker. Without it, new sign-ins use the API-key path.
-The ignored test `cargo test -p portos-voice live_device_code -- --ignored` uses that environment
+In the shared workspace, the ignored test `cargo test -p portos-grok live_device_code -- --ignored` uses that environment
 variable to request a live code from xAI. It prints no code, approves no grant and starts no call.
 
 To test a saved grant, set `PORTOS_GROK_LIVE_PRIVATE` to the absolute path of that test profile's

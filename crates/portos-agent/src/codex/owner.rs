@@ -66,7 +66,7 @@ impl Owner {
                     Input::Event(Ok(message)) => {
                         let thread = self.thread.clone();
                         let heard = self.watch(&message);
-                        aside(&self.forward, &self.tools, true, thread.as_deref(), &mut self.io, message);
+                        aside(&self.forward, &mut self.tools, true, thread.as_deref(), &mut self.io, message);
                         if let Some((thread, heard)) = heard {
                             self.hear(&thread, heard).await;
                         }
@@ -286,6 +286,7 @@ impl Owner {
             r = self.start_thread().await;
         }
         let id = self.noted("thread/start", r)?;
+        self.tools.calls = portos_inference::CallLedger::default();
         self.thread = Some(id.clone());
         Ok(id)
     }
@@ -378,7 +379,7 @@ impl Owner {
         let forward = self.forward.clone();
         // The IO is the turn's until it ends, so no tool answer could be
         // written before then: a tool call in a text turn is answered at once.
-        let tools = &self.tools;
+        let tools = &mut self.tools;
         let done = client::run_turn_until(&mut self.io, thread, text, TURN_TIMEOUT, cancelled, |io, message| {
             aside(&forward, tools, false, Some(thread), io, message);
         })
@@ -468,7 +469,7 @@ impl Owner {
         with_live_instructions(&mut params, voice, self.live_instructions.as_deref());
         with_opening(&mut params, voice, opening);
         let forward = self.forward.clone();
-        let tools = &self.tools;
+        let tools = &mut self.tools;
         let within = self.launch.deadlines.request;
         let r =
             start_call(&mut self.io, &params, thread, within, |io, message| aside(&forward, tools, true, Some(thread), io, message)).await;
