@@ -84,7 +84,7 @@ fn a_script_that_does_not_fit_is_refused_with_the_reason() {
         ("for (;;) {}", "longer than 1000 ms"),
         ("app = { press() {}, draw() {}, turn() { oops } }", "oops"),
     ] {
-        let refused = try_out(source).err().unwrap_or_else(|| panic!("{source} is used"));
+        let refused = try_out(source, None).err().unwrap_or_else(|| panic!("{source} is used"));
         assert!(refused.contains(why), "{source}: {refused}");
     }
 }
@@ -358,7 +358,7 @@ fn a_slow_home_gets_nothing_later_than_a_minute_after_the_click() {
 #[test]
 fn stop_holds_also_for_a_click_that_the_script_is_still_at() {
     let does = "let n = 0; while (n < 300000) n++;
-        host.sound('beep', 60); host.tell('lamp', 'power/turn-on'); host.save({ done: n })";
+        host.sound('beep', 60, 60000); host.tell('lamp', 'power/turn-on'); host.save({ done: n })";
     let (mut bench, home) = on_a_droid(&app(does));
     bench.turn(true);
     let lamp = Device { id: "lamp".into(), name: "Lamp".into(), kind: "LIGHT".into(), takes: vec!["power/turn-on".into()] };
@@ -378,7 +378,8 @@ fn stop_holds_also_for_a_click_that_the_script_is_still_at() {
         bench.turn(true);
         turns += 1;
     }
-    bench.run_ms(1000);
+    // Also not the beep that was to come in a minute.
+    bench.run_ms(61_000);
     assert_eq!(home.told.lock().unwrap().len(), 0);
     assert!(bench.sound().iter().all(|s| *s == 0));
 }

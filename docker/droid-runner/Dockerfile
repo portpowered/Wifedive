@@ -4,8 +4,8 @@
 #   docker build -f docker/droid-runner/Dockerfile -t droid-runner:<tag> .
 #   docker build -f docker/droid-runner/Dockerfile --target mock -t droid-mock:<tag> .
 #
-# The image holds only the binary and its voice (/opt/voice) on distroless (glibc, libstdc++, CA
-# certificates): no shell, no key and no mock. Everything a run needs comes in environment variables.
+# The image holds only the binary, its voice (/opt/voice) and the builder of a droid's own apps (/opt/builder) on distroless (glibc, libstdc++, CA
+# certificates): no shell of its own (the builder's is for its sandboxes), no key and no mock. Everything a run needs comes in environment variables.
 # It makes outbound connections only and listens on no port. Run it with a read-only root filesystem:
 # it writes in /tmp and in the agent's folder, mounted below /agents.
 #
@@ -56,6 +56,23 @@ ADD --chmod=0644 --checksum=sha256:659cacbfcd15cb49a3ccdb0d32b5f9507e370671ff95f
   https://huggingface.co/kyutai/pocket-tts-without-voice-cloning/resolve/0fc18535ef60b43603130f82832a2b6dbbe6b04b/languages/english_7m_2026-10/embeddings/marius.safetensors /opt/voice/voice.safetensors
 COPY docker/droid-runner/VOICE-CREDITS.md /opt/voice/CREDITS.md
 
+# The builder of a droid's own apps (README.md, "Own apps"): OpenAI's Codex app server, which runs beside the droid, and
+# in root the small system that its commands find in their sandbox. The server is OpenAI's own build, pinned by checksum.
+# Moving it to another version: crates/droid-runner/tests/builder.rs, the last test.
+FROM build AS builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends busybox-static \
+ && rm -rf /var/lib/apt/lists/*
+RUN cargo build --release --locked -p droid-own --bin apptest \
+ && strip -o /apptest target/release/apptest \
+ && docker/droid-runner/builder-root.sh /opt/builder/root /bin/busybox /apptest
+ADD --checksum=sha256:254a2eaf34565c5eb0eabe235a0a190ac5e7e60d177350a2c9deb01ef474bb1b \
+  https://github.com/openai/codex/releases/download/rust-v0.175.0/codex-app-server-x86_64-unknown-linux-musl.tar.gz /codex.tar.gz
+RUN tar -xzf /codex.tar.gz -C /opt/builder \
+ && mv /opt/builder/codex-app-server-x86_64-unknown-linux-musl /opt/builder/codex-app-server \
+ && chmod 0755 /opt/builder/codex-app-server
+COPY docker/droid-runner/BUILDER-CREDITS.md /opt/builder/CREDITS.md
+
 # Distroless has no shell, so the folder and its owner are made here and copied in.
 FROM debian:bookworm-slim AS skeleton
 RUN mkdir -p /skel/agents && chown 10001:10001 /skel/agents
@@ -70,8 +87,10 @@ ENTRYPOINT ["/usr/local/bin/droid-mock"]
 FROM gcr.io/distroless/cc-debian12:latest AS runner
 COPY --from=skeleton /skel/ /
 COPY --from=voice /opt/voice /opt/voice
+# The sandboxes of Cloud Run start only from a system that belongs to the user of the container.
+COPY --from=builder --chown=10001:10001 /opt/builder /opt/builder
 COPY --from=build /droid-runner /usr/local/bin/droid-runner
-ENV VOICE_FOLDER=/opt/voice
+ENV VOICE_FOLDER=/opt/voice BUILDER_FOLDER=/opt/builder
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/droid-runner"]
 CMD ["serve"]

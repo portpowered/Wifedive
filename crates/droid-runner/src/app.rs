@@ -392,6 +392,23 @@ impl App {
         self.shared.apps().marks_changes(tab)
     }
 
+    /// What of the droid's own apps is to be written now; `all` also what they keep and what failed the last time.
+    #[must_use]
+    pub fn own_changes(&self, all: bool) -> Vec<droid_own::Change> {
+        self.shared.apps().own_changes(all)
+    }
+
+    /// It could not be written where it is kept: [`App::own_changes`] tells it again.
+    pub fn own_unwritten(&self, change: droid_own::Change) {
+        self.shared.apps().own_unwritten(change);
+    }
+
+    /// Whether an app is being made for the droid.
+    #[must_use]
+    pub fn making(&self) -> bool {
+        self.shared.apps().making()
+    }
+
     /// It could not be written where it is kept: [`App::marks_changes`] tells it again.
     pub fn marks_unsaved(&self, tab: Tab) {
         self.shared.apps().marks_unsaved(tab);

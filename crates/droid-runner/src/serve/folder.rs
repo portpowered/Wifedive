@@ -9,6 +9,8 @@
 //! apps/midi/state.json                               the pads and patterns of its MIDI tab
 //! apps/messages/state.json                           whom it wrote to last
 //! apps/devices/state.json                            the devices it has pinned
+//! apps/own/0001-guitar/0003.json and data.json       an app it had made for itself, and what that keeps (super::own)
+//! apps/own/uses.json                                 how many were made today, and what they asked this hour
 //! notebook/notebook.json and its pictures           what the agent wrote on its Notes tab
 //! devices/{endpoint}/macros.json                    the moves and sounds the agent saved for this device
 //! devices/{endpoint}/volume.json                    how loud the agent is on it
@@ -182,6 +184,12 @@ struct Volume {
 }
 
 impl Folder {
+    /// Where it is.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// The folder at `root`, for run `run` of the session with ID `session`, on `model`.
     #[must_use]
     pub fn new(root: &Path, model: &str, session: &str, run: u64) -> Folder {

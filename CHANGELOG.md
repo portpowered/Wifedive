@@ -105,6 +105,10 @@ Each release also calls out every change to permissions, data retention, network
   standing instructions, behaviour and effort, from its next session on. A droid's are saved by Port OS, which
   its owner can turn off; on the desktop they are in the session's folder, in `memories/me.json`. A droid
   without a name picks it there, not on the MOVE line.
+- A droid can have apps made for itself, when its owner turns them on (`OWN` in `apps`): a My apps tab where it
+  orders one in words, opens it, and has it changed, undone or deleted. They are written on the ChatGPT account that
+  the droid runs on, by OpenAI's Codex in the droid's container, whose commands run in sandboxes without network. See
+  [Own apps](docker/droid-runner/README.md#own-apps).
 - A droid's task counts as done once its model has come to rest: the model no longer reports on tasks.
 - A macro can be held, on the panel of a droid and of `skydive-roborock`: with Hold on, a click repeats it every
   2 s and a second one lets it go; keeping its button pressed repeats it too, until it comes up. What repeats shows
@@ -185,6 +189,11 @@ Each release also calls out every change to permissions, data retention, network
 - A camera is no longer sent to a dock when its run ends, so its exit does not say that this failed.
 
 ### Security and privacy
+
+- A droid's own apps are off unless its owner turns them on. What the droid asks for, the app's script and what the app
+  saved then go to OpenAI on the droid's own ChatGPT sign-in, and so does the camera's picture when an app asks a question
+  about it. What is built sees no key, no network and no other file of the droid, and an app reaches devices only when
+  the Devices tab is on.
 
 - The macOS input helper checks that its worker is still running before posting new
   input. A revoked session cannot hand held keys to a later task.

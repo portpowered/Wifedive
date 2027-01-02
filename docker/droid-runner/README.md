@@ -88,7 +88,7 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `RUN_EXPIRES_AT` | When the first of the keys runs out (RFC 3339). |
 | `PORTOS_API_URL` | The API for the reports and the device's messages. HTTPS. |
 | `MODEL_RUNTIME`, `MODEL_URL` | Choose `SKYDIVE`, [`GPT_LIVE`](#agents-that-talk), [`GROK_VOICE`](#grok-voice) or [`GROK_AGENT`](#grok-agent). Only `SKYDIVE` needs `MODEL_URL`. A ChatGPT sign-in goes to `https://chatgpt.com` only. |
-| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI`, `NOTES`, `MESSAGES` and `DEVICES`: missing or null for the first two, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). See [Grok Voice](#grok-voice) for `allowTalkback` and [Grok Agent](#grok-agent) for `allowMovement`. Fields that this version does not know are ignored. |
+| `RUN_CONFIG` | `{"name", "standingInstructions", "sessionExpiresAt", "askForName", "apps"}`, and what the owner [replaced](#what-the-agent-is-told). `apps` lists the tabs that are on, of `MIDI`, `NOTES`, `MESSAGES`, `DEVICES` and `OWN`: missing or null for the first two, `[]` for none. A name that this version does not know is left out, with a line in the log. `startedByFlow` (true or missing) and `input` (JSON as text): see [Sessions that a flow started](#sessions-that-a-flow-started). `maxSeconds`: how long the agent may work; under ten minutes, it is told 30 seconds before the end and the run leaves 10 seconds before it, in place of 5 minutes and 1. `greeting`: see [Agents that talk](#agents-that-talk). See [Grok Voice](#grok-voice) for `allowTalkback` and [Grok Agent](#grok-agent) for `allowMovement`. Fields that this version does not know are ignored. |
 | `AGENT_FOLDER` | The agent's folder, on a disk that outlives the container. |
 | `PORTOS_TOKEN` | Secret. For the device's messages. Never refreshed. |
 | `PORTOS_REPORT_TOKEN` | Secret. For this run's reports only. |
@@ -96,6 +96,7 @@ allow `us-west1-docker.pkg.dev` and `deb.debian.org`, and `gcloud` must be signe
 | `XAI_API_KEY` | Secret. Required for both Grok runtimes with the default `GROK_AUTH=api_key`. Supply it through the container's secret environment. |
 | `RELAY_CREDENTIALS` | Optional secret. `{"iceServers": [{"urls", "username", "credential"}]}`. A `turn:` server over TCP is preferred. Without one the run goes on and nobody can watch. |
 | `VOICE_FOLDER` | Optional: the image sets it to `/opt/voice`. `off` for a silent droid. |
+| `BUILDER_FOLDER` | Optional: the image sets it to `/opt/builder`. `off`: no [own apps](#own-apps) are built. |
 | `MICROPHONE` | Optional: `on` (as when unset) or `off`. Whether the model hears the device's microphone. |
 | `RECORDING` | Optional. Defaults to `on` for `SKYDIVE`. Always off for `GPT_LIVE` and both Grok runtimes. |
 
@@ -156,9 +157,9 @@ that ends as it opens. A call that is made again after an idle one does not star
 until the agent does or says something.
 
 The panel has tabs, bottom right. The first, Camera or Drive, has the macros and the typed moves. The others
-are a MIDI controller, a notebook, messages, the owner's other devices and what the agent is told
+are a MIDI controller, a notebook, messages, the owner's other devices, the agent's own apps and what the agent is told
 (`crates/droid-apps`). All but the first and the last are there when the owner has them on (`apps` in `RUN_CONFIG`): of one
-that is off the agent is not told, and its file is neither read nor changed. Messages and Devices are only for an agent
+that is off the agent is not told, and its file is neither read nor changed. Messages, Devices and My apps are only for an agent
 whose owner has turned them on.
 
 - **MIDI:** pads, a pattern of 16 steps and keys, kept in `apps/midi/state.json`. A key sounds while it is held, for up
@@ -176,6 +177,7 @@ whose owner has turned them on.
   light, temperature, music, volume, cleaning, locking and closing. There is none for unlocking, opening or disarming, and
   Port OS refuses these to agents. After a command the device is asked once how it is. The pinned ones are kept in
   `apps/devices/state.json`.
+- **My apps:** apps that the agent had made for itself, see [Own apps](#own-apps).
 - **Me:** the agent's name, standing instructions, behaviour and effort. It shows what this session runs with
   and what is saved for the next one, and changes only the second. See [Changing itself](#changing-itself).
 
@@ -353,6 +355,30 @@ detaches anyone missing from that list, even if the relay connection stays open.
 Loss of contact with Port OS and ending a visit also disconnect viewers. Servers
 that omit the list still support earlier GPT visits.
 
+## Own apps
+
+With `OWN` in `apps`, an agent can order an app in words, such as a guitar or a page for the lights, and have it changed or
+repaired. An app is one script, run by `crates/droid-own`: it draws on the tab, hears clicks, sounds, keeps some data, and
+reaches the owner's devices as the Devices tab does and only if `DEVICES` is on too. It reaches nothing else. The guide that
+its author gets is `crates/droid-own/src/GUIDE.md`.
+
+Who writes it is Codex, OpenAI's coding agent, with the agent's own ChatGPT sign-in, so it counts toward that plan: at most
+30 apps and changes a day, and 60 questions an hour that apps ask a model. `codex-app-server` starts at the first order or
+question, gets none of the runner's variables, and ends after five minutes without work. Its conversations are not stored,
+and the sign-in is only in its memory. It has two tools, both the runner's: `terminal` runs one command for at most a minute,
+and `look` shows it a PNG that a command left. Everything else that it asks for is refused.
+
+Each command runs in a sandbox of its own with a small system of programs (`builder-root.sh`) and the folder of the app
+at `/work`. It has no network, no key and nothing of the agent's. On Cloud Run that is a
+[sandbox](https://docs.cloud.google.com/run/docs/code-execution), which the job must allow (`sandboxLauncher` on its
+container); on a Linux computer it is bubblewrap. Where there is neither, the tab is there and nothing can be built. An
+app is used only once the runner has tried it itself, and a change only once it has started with what the app keeps.
+A build ends after ten minutes, or when the container's memory is 80% full. The droid goes on meanwhile, and a session
+does not end for being quiet while one is built.
+
+`BUILDER_FOLDER` has `codex-app-server` and that system in `root`. After a new version of either, run the test with the
+real ones: `BUILDER_FOLDER=... cargo test -p droid-runner --test builder -- --ignored`. It needs bubblewrap and no account.
+
 ## The agent's folder
 
 ```text
@@ -362,6 +388,9 @@ history/{model}/{run}-{save}/state.json                            what the save
 events/{session}/{run, 8 digits}-{first}-{last}.jsonl              what happened, one JSON object a line
 notebook/notebook.json, notebook/{id}.png                          what the agent wrote on its Notes tab
 apps/{midi, messages or devices}/state.json                        what that tab keeps
+apps/own/{app, 4 digits}-{name}/{version, 4 digits}.json           an app of its own: name, request, script; the last 5 versions
+apps/own/{app}-{name}/data.json                                    what that app keeps
+apps/own/uses.json                                                 how many were built today, and what they asked this hour
 devices/{endpoint}/macros.json                                     the moves and sounds saved for the device
 devices/{endpoint}/volume.json                                     how loud the agent is on it: {"volume": 80}
 logs/{session}/{run, 8 digits}-{piece, 4 digits}.jsonl             the runner's log
@@ -376,9 +405,13 @@ whole and that its model takes, tells the agent what happened after it, and says
 when memory was lost.
 
 `{session}` and `{endpoint}` are the last parts of those IDs. A run writes only new files and deletes
-none, but for the notebook, the volume and `macros.json`: this one is replaced whole, by way of `macros.json.tmp`, and one that
+none, but for its own apps, the notebook, the volume and `macros.json`: this one is replaced whole, by way of `macros.json.tmp`, and one that
 cannot be read is first copied to `macros.json.bad` (then `.bad.1` and so on). `volume.json` is replaced whole too; one that
 cannot be read counts as 100%.
+
+An own app is written as soon as it is made, and what it keeps within 10 seconds. Undo deletes its newest version, and
+Delete its folder. A version that is damaged is renamed to `damaged-{run}-{version}.json` and the one before it is used.
+When they cannot be read, none is shown, made or changed in that run.
 
 The notebook is the agent's, whatever device it is on. A run copies it when it starts, and writes it back
 within 10 seconds of a change and when it ends. A picture that is not in it any more is deleted. A notebook

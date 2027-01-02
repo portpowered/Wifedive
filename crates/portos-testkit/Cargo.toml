@@ -16,6 +16,10 @@ name = "portos-fake-codex"
 path = "src/bin/fake_codex.rs"
 
 [[bin]]
+name = "portos-fake-coder"
+path = "src/bin/fake_coder.rs"
+
+[[bin]]
 name = "portos-fake-window"
 path = "src/bin/fake_window.rs"
 

@@ -25,7 +25,7 @@ pub mod messages;
 pub mod midi;
 pub mod notebook;
 pub mod notes;
-mod pick;
+pub mod pick;
 mod player;
 pub mod tabs;
 

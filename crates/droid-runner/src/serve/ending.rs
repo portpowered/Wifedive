@@ -145,6 +145,9 @@ impl Run<'_> {
         if let Some(music) = music {
             self.journal.note(EventKind::StatusChanged, music, None);
         }
+        if self.live.as_ref().is_some_and(|live| live.app.making()) {
+            self.journal.note(EventKind::StatusChanged, "The app that was being built for you was not finished: ask for it again", None);
+        }
         self.write_events();
         self.note_sound();
         self.records.write();

@@ -5,16 +5,18 @@
 mod support;
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use droid_apps::bench::spot;
 use droid_apps::home::Sent;
 use droid_model::Key;
+use droid_own::{Answer, Asks, Built, Maker, Order, Question, Site};
 use droid_runner::apps::{ACTIVE, QUIETER, Tab};
 use droid_runner::moves::Motion;
 use droid_runner::panel::{Panel, PanelButton};
 use droid_runner::serve::folder::EventKind;
 use portos_cloud::agent_runs::{DesiredState, ExitReason, RunCallError, RunStatus};
-use support::{Plan, Rig, SECOND, middle, place, until};
+use support::{COUNTER, MINUTE, Plan, Rig, SECOND, middle, place, until};
 
 fn types(rig: &Rig, text: &str) {
     assert!(rig.model.text(text), "no call to type in");
@@ -624,4 +626,89 @@ fn a_run_that_port_os_does_not_answer_keeps_its_notes_to_itself() {
     assert!(!has(&rig, "after"), "another run may have the notebook");
     rig.port_os.failing(None);
     rig.pass_until("the notebook to be written", || has(&rig, "before after"));
+}
+
+/// Makes nothing until the test says what.
+#[derive(Default)]
+struct Waits(Mutex<Vec<(Order, Site)>>);
+
+impl Asks for Waits {
+    fn ask(&self, _: Question) -> droid_apps::home::Reply<Answer> {
+        std::sync::mpsc::channel().1
+    }
+}
+
+impl Maker for Waits {
+    fn make(&self, order: Order, site: Site) {
+        self.0.lock().unwrap().push((order, site));
+    }
+}
+
+/// The tab takes no click for a moment after its page has changed, by the panel's clock, which is the real one.
+fn settles() {
+    std::thread::sleep(std::time::Duration::from_millis(700));
+}
+
+fn orders(rig: &Rig, text: &str) {
+    rig.opens(Tab::Own);
+    settles();
+    rig.clicks_on(Tab::Own, "New app");
+    settles();
+    types(rig, text);
+    rig.clicks_on(Tab::Own, "Build");
+}
+
+#[test]
+fn an_app_the_droid_had_made_is_kept_with_what_it_saved() {
+    const ON: Option<&[&str]> = Some(&["OWN"]);
+    let maker = Arc::new(Waits::default());
+    let mut rig = Rig::working(&Plan { apps: ON, maker: Some(Arc::clone(&maker) as _), ..Plan::default() });
+    assert!(rig.model.told()[0].contains("My apps: apps that are made for you"));
+    orders(&rig, "count my clicks");
+    rig.pass_until("the order", || !maker.0.lock().unwrap().is_empty());
+    // It waits for it, however long that is.
+    rig.pass(MINUTE * 11);
+    assert!(!rig.over());
+    let (order, site) = maker.0.lock().unwrap().pop().unwrap();
+    assert_eq!((order.request.as_str(), order.present), ("count my clicks", None));
+    site.done(Ok(Built { name: "Counter".into(), source: COUNTER.into() }));
+    let app = rig.path().join("apps/own/0001-counter");
+    rig.pass_until("the app to be written", || app.join("0001.json").exists());
+    // It has opened by itself.
+    rig.pass_until("a click to be kept", || {
+        rig.clicks_on(Tab::Own, "More");
+        app.join("data.json").exists()
+    });
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    let clicks: u32 = std::fs::read_to_string(app.join("data.json")).unwrap().parse().unwrap();
+
+    let mut rig = rig.next_with(Plan { apps: ON, ..Plan::default() }, |rig| rig.port_os.ask("t2", "count on"));
+    rig.ready();
+    rig.opens(Tab::Own);
+    settles();
+    rig.clicks_on(Tab::Own, "Counter");
+    let more = || std::fs::read_to_string(app.join("data.json")).is_ok_and(|n| n.parse::<u32>().unwrap() > clicks);
+    rig.pass_until("the count to go on", || {
+        rig.clicks_on(Tab::Own, "More");
+        more()
+    });
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+}
+
+#[test]
+fn what_was_not_finished_is_told_to_the_next_run_and_without_the_owners_word_there_is_no_such_tab() {
+    let maker = Arc::new(Waits::default());
+    let mut rig = Rig::working(&Plan { apps: Some(&["OWN"]), maker: Some(Arc::clone(&maker) as _), ..Plan::default() });
+    orders(&rig, "a clock");
+    rig.pass_until("the order", || !maker.0.lock().unwrap().is_empty());
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
+    assert!(rig.wrote(EventKind::StatusChanged, "was not finished: ask for it again"));
+    let mut rig = rig.next(|rig| rig.port_os.ask("t2", "look around"));
+    rig.ready();
+    assert!(!rig.model.told()[0].contains("My apps"));
+    rig.stop.stop();
+    rig.ends(ExitReason::Renew);
 }

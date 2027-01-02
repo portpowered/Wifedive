@@ -224,6 +224,9 @@ pub struct RunEnv {
     pub relay: Option<RelayConfig>,
     /// Where the droid's voice is ([`super::pocket`]). Without one it is silent.
     pub voice_folder: Option<PathBuf>,
+    /// Where the builder of the agent's own apps is ([`super::builder`]): the program `codex-app-server`, and in `root`
+    /// what its commands find. Without one none are built.
+    pub builder_folder: Option<PathBuf>,
     /// Whether the model hears the device's microphone, as it does unless that is turned off.
     pub microphone: bool,
     /// Whether what the model sees and hears is kept in the agent's folder, as it is unless that is
@@ -338,6 +341,7 @@ impl RunEnv {
             // The service omits the variable when there is no viewer relay.
             relay: get("RELAY_CREDENTIALS").as_deref().map(relay).transpose()?.flatten(),
             voice_folder: get("VOICE_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
+            builder_folder: get("BUILDER_FOLDER").filter(|v| !matches!(v.trim(), "" | "off")).map(PathBuf::from),
             microphone: on("MICROPHONE")?,
             // What a visitor says and does is not kept.
             recording: on("RECORDING")? && !talks,
