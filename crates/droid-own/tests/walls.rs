@@ -16,6 +16,15 @@ use serde_json::{Value, json};
 
 const PANEL: Scale = Scale { width: 1024, height: 576 };
 
+/// All that a script finds: the language, which has no clock, files or network, and two names of ours.
+const GLOBALS: &str = "AggregateError,Array,ArrayBuffer,AsyncDisposableStack,Atomics,BigInt,BigInt64Array,BigUint64Array,Boolean,\
+DOMException,DataView,DisposableStack,Error,EvalError,FinalizationRegistry,Float16Array,Float32Array,\
+Float64Array,Function,Infinity,Int16Array,Int32Array,Int8Array,InternalError,Iterator,JSON,Map,Math,NaN,Number,\
+Object,Promise,Proxy,RangeError,ReferenceError,Reflect,RegExp,Set,SharedArrayBuffer,String,SuppressedError,\
+Symbol,SyntaxError,TypeError,URIError,Uint16Array,Uint32Array,Uint8Array,Uint8ClampedArray,WeakMap,WeakRef,\
+WeakSet,app,atob,btoa,decodeURI,decodeURIComponent,encodeURI,encodeURIComponent,escape,eval,globalThis,host,\
+isFinite,isNaN,parseFloat,parseInt,queueMicrotask,undefined,unescape";
+
 /// An app with one button, `go`, which does `does`.
 fn app(does: &str) -> String {
     format!("app = {{ draw(c) {{ c.button('go', 10, 10, 200, 60) }}, press(name) {{ {does} }} }}")
@@ -35,9 +44,7 @@ fn worth(expression: &str) -> String {
 
 #[test]
 fn a_script_finds_only_the_language_and_its_host() {
-    for name in ["Date", "require", "process", "fetch", "console", "setTimeout", "std", "os", "io", "print", "WebAssembly"] {
-        assert_eq!(worth(&format!("typeof {name}")), "undefined", "{name}");
-    }
+    assert_eq!(worth("Object.getOwnPropertyNames(globalThis).sort()"), GLOBALS);
     let names = "now,time,sound,hush,save,load,devices,read,tell,ask";
     assert_eq!(worth("Object.getOwnPropertyNames(host)"), names);
     assert_eq!(worth("(() => { host.tell = 1; return typeof host.tell })()"), "function");
@@ -325,6 +332,68 @@ fn a_slow_home_is_told_the_last_of_what_was_wanted_and_nothing_after_stop() {
     bench.run_ms(2000);
     assert_eq!(told(), 4);
     assert!(bench.note().contains("was not told brightness/set-brightness. The device is offline"), "{}", bench.note());
+}
+
+#[test]
+fn a_slow_home_gets_nothing_later_than_a_minute_after_the_click() {
+    let does = "for (let i = 0; i < 120; i++) host.tell('lamp', 'speaker/adjust-volume', { volumeDelta: 1 })";
+    let (mut bench, home) = on_a_droid(&app(does));
+    bench.turn(true);
+    let takes = vec!["speaker/adjust-volume".to_owned()];
+    let lamp = Device { id: "lamp".into(), name: "Lamp".into(), kind: "SPEAKER".into(), takes };
+    home.devices.lock().unwrap().remove(0).send(Ok(vec![lamp])).unwrap();
+    until(&mut bench, "the app shows", |b| b.names() == ["go"]);
+    bench.click("go");
+    let told = || home.told.lock().unwrap().len();
+    until(&mut bench, "the first", |_| told() == 1);
+    // One a second.
+    for _ in 0..70 {
+        home.say(Sent::Taken);
+        bench.run_ms(1000);
+    }
+    assert!((55..=61).contains(&told()), "{}", told());
+    assert!(bench.note().contains("commands were not sent"), "{}", bench.note());
+}
+
+#[test]
+fn stop_holds_also_for_a_click_that_the_script_is_still_at() {
+    let does = "let n = 0; while (n < 300000) n++;
+        host.sound('beep', 60); host.tell('lamp', 'power/turn-on'); host.save({ done: n })";
+    let (mut bench, home) = on_a_droid(&app(does));
+    bench.turn(true);
+    let lamp = Device { id: "lamp".into(), name: "Lamp".into(), kind: "LIGHT".into(), takes: vec!["power/turn-on".into()] };
+    home.devices.lock().unwrap().remove(0).send(Ok(vec![lamp])).unwrap();
+    until(&mut bench, "the app shows", |b| b.names() == ["go"]);
+    bench.click("go");
+    // The script is called, and STOP comes before what it answered is taken.
+    bench.turn(true);
+    bench.input(Input::Stop);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bench.app.changes().is_none() {
+        assert!(Instant::now() < deadline);
+        bench.turn(true);
+    }
+    bench.run_ms(1000);
+    assert_eq!(home.told.lock().unwrap().len(), 0);
+    assert!(bench.sound().iter().all(|s| *s == 0));
+}
+
+#[test]
+fn what_is_too_long_is_cut_or_refused_before_it_costs_anything() {
+    let trial = went(
+        "const a = Array(1000).fill({ '': 0 });
+        host.save(host.tell(host.devices().find((d) => d.kind === 'LIGHT').id, 'power/turn-on', Array(1200).fill(a)))",
+    )
+    .unwrap();
+    assert!(trial.saved().unwrap().contains("1000 letters at most"), "{:?}", trial.saved());
+    let why = went("throw new Error('a '.repeat(3000000))").err().unwrap();
+    assert!(why.len() < 1000, "{}", why.len());
+}
+
+#[test]
+fn half_an_emoji_is_only_warned_of() {
+    let trial = Trial::new("app = { press() {}, draw(c) { c.text(9, 9, 2, '#ffffff', '\\u{1f600}'[0] + 'x') } }", 1).unwrap();
+    assert!(trial.warnings()[0].contains("cannot draw"), "{:?}", trial.warnings());
 }
 
 #[test]

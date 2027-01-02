@@ -9,15 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use droid_apps::home::Device;
+use droid_apps::look::Scale;
 use droid_sound::instruments::{INSTRUMENTS, KEYS};
 use rquickjs::context::EvalOptions;
 use rquickjs::function::IntoArgs;
-use rquickjs::{CatchResultExt, Context, Ctx, Function, Object, Persistent, Runtime};
+use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Object, Persistent, Runtime};
 use serde_json::{Value, json};
 
 use crate::allowed::allowed;
 use crate::house::Readings;
-use crate::page::{HEIGHT, Page, WIDTH, short};
+use crate::page::{HEIGHT, Page, Picture, WIDTH, short};
 
 /// What a call should take at most.
 pub const QUICK: Duration = Duration::from_millis(50);
@@ -31,6 +32,10 @@ const MOST_SAVED: usize = 64 << 10;
 pub(crate) const MOST_NOTES: usize = 1000;
 const LONGEST_WAIT_MS: f64 = 600_000.0;
 const LONGEST_QUESTION: usize = 4000;
+/// No command has a body near this long. A longer one is not even read.
+const LONGEST_BODY: usize = 1000;
+/// As much of an error as is shown and written down.
+const LONGEST_ERROR: usize = 600;
 
 /// The time of day where the owner lives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,7 +96,7 @@ pub(crate) struct Outcome {
     /// What is to be done, also when the call failed after it: the script was told that it is.
     pub effects: Vec<Effect>,
     /// `None` when nobody looks at it.
-    pub page: Result<Option<Page>, String>,
+    pub page: Result<Option<Picture>, String>,
     pub warnings: Vec<String>,
     /// How long the slower one of the call and its drawing took.
     pub took: Duration,
@@ -115,6 +120,7 @@ pub(crate) struct Engine {
     _runtime: Runtime,
     io: Rc<Io>,
     took: Duration,
+    panel: Scale,
 }
 
 impl Engine {
@@ -122,7 +128,7 @@ impl Engine {
     ///
     /// # Errors
     /// Why it cannot be used.
-    pub(crate) fn new(source: &str, saved: Option<String>, world: World) -> Result<Engine, String> {
+    pub(crate) fn new(source: &str, saved: Option<String>, world: World, panel: Scale) -> Result<Engine, String> {
         let io = Rc::new(Io {
             world: RefCell::new(world),
             effects: RefCell::default(),
@@ -147,7 +153,7 @@ impl Engine {
                 .collect::<Result<_, _>>()
                 .map_err(|e| e.to_string())
         })?;
-        let mut engine = Engine { hooks, context, _runtime: runtime, io, took: Duration::ZERO };
+        let mut engine = Engine { hooks, context, _runtime: runtime, io, took: Duration::ZERO, panel };
         engine.timed(LOAD_LIMIT, |ctx| {
             ctx.eval::<(), _>("var app;")?;
             let mut options = EvalOptions::default();
@@ -180,10 +186,10 @@ impl Engine {
         Outcome { effects, page, warnings: self.io.warnings.take(), took: self.took }
     }
 
-    fn draw(&mut self) -> Result<Page, String> {
+    fn draw(&mut self) -> Result<Picture, String> {
         self.io.page.take();
         self.hook("draw", ()).map_err(|e| format!("in draw: {e}"))?;
-        Ok(self.io.page.take())
+        Ok(self.io.page.take().painted(self.panel))
     }
 
     fn hook<A: for<'js> IntoArgs<'js>>(&mut self, name: &'static str, args: A) -> Result<(), String> {
@@ -194,10 +200,21 @@ impl Engine {
     fn timed(&mut self, limit: Duration, run: impl FnOnce(&Ctx<'_>) -> rquickjs::Result<()>) -> Result<(), String> {
         let begun = Instant::now();
         self.io.until.set(begun + limit);
-        let done = self.context.with(|ctx| run(&ctx).catch(&ctx).map_err(|e| e.to_string().trim().to_owned()));
+        let done = self.context.with(|ctx| run(&ctx).catch(&ctx).map_err(said));
         let took = begun.elapsed();
         self.took = self.took.max(took);
+        // It may be megabytes long.
+        let done = done.map_err(|e| e.chars().take(LONGEST_ERROR).collect::<String>());
         done.map_err(|e| if took >= limit { format!("stopped, it took longer than {} ms. {e}", limit.as_millis()) } else { e })
+    }
+}
+
+/// What was thrown, in words.
+fn said(thrown: CaughtError<'_>) -> String {
+    match thrown {
+        // With no memory left there is no error either.
+        CaughtError::Value(value) if value.is_null() => "out of memory".into(),
+        thrown => thrown.to_string().trim().to_owned(),
     }
 }
 
@@ -261,6 +278,9 @@ impl Io {
             let device = world.devices.iter().find(|d| d.id == id).ok_or("there is no such device")?;
             if !device.takes.contains(&message) {
                 return Err(format!("this device does not take {message}"));
+            }
+            if body.len() > LONGEST_BODY {
+                return Err(format!("a body has {LONGEST_BODY} letters at most"));
             }
             let body = allowed(&message, &serde_json::from_str(body).unwrap_or_default())?;
             world.commands = match world.commands {

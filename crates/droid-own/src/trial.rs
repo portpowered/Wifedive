@@ -78,9 +78,12 @@ impl Trial {
 
     /// Lets time pass, and looks at what came of it.
     fn pass(&mut self, ms: u64, after: &str) -> Result<(), String> {
-        for _ in 0..ms.div_ceil(1000) {
-            self.bench.run_ms(ms.min(1000));
+        let mut left = ms;
+        while left > 0 {
+            let now = left.min(1000);
+            self.bench.run_ms(now);
             self.look(after)?;
+            left -= now;
         }
         Ok(())
     }

@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::band::Band;
 use crate::engine::{Call, Effect, Engine, Outcome, Wall, World};
 use crate::house::House;
-use crate::page::Page;
+use crate::page::Picture;
 
 /// How often a script's `turn` is called.
 const TURN: Duration = Duration::from_millis(100);
@@ -80,7 +80,7 @@ pub struct OwnApp {
     /// The panel waits for the script. Only for tests, where time stands still until it has answered.
     patient: bool,
     state: State,
-    page: Page,
+    page: Picture,
     warnings: Vec<String>,
     took: Duration,
     open: bool,
@@ -104,7 +104,7 @@ impl OwnApp {
             parts,
             patient: false,
             state: State::Waiting(Duration::MAX),
-            page: Page::default(),
+            page: Picture::default(),
             warnings: Vec::new(),
             took: Duration::ZERO,
             open: false,
@@ -166,8 +166,9 @@ impl OwnApp {
         let (source, saved, world) = (self.parts.source.clone(), self.parts.saved.clone(), self.world(now));
         let (calls, to_make) = channel::<(Call, World)>();
         let (tell, outcomes) = channel();
+        let panel = self.scale;
         let run = move || {
-            let mut engine = match Engine::new(&source, saved, world.clone()) {
+            let mut engine = match Engine::new(&source, saved, world.clone(), panel) {
                 Ok(engine) => engine,
                 Err(why) => {
                     let _ = tell.send(Outcome::failed(format!("it does not load: {why}")));
@@ -323,7 +324,7 @@ impl OwnApp {
     fn click(&mut self, name: String, host: &Host) {
         match self.state {
             State::Failed(_, true) => {
-                self.page = Page::default();
+                self.page = Picture::default();
                 self.start(host.clock.now());
             }
             _ => self.call(Call::Press(name)),
@@ -356,7 +357,7 @@ impl App for OwnApp {
         };
         match &self.state {
             State::Waiting(_) => say(canvas, LABEL, "Asking for your devices..."),
-            State::Running(_) => return self.page.paint(s, canvas),
+            State::Running(_) => return self.page.show(canvas),
             State::Failed(why, again) => {
                 say(canvas, ERROR_TEXT, &format!("This app stopped: {why}"));
                 if *again {

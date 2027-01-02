@@ -20,12 +20,11 @@ pub fn note(name: &str, key: i32) -> Option<Vec<i16>> {
         return None;
     }
     let hz = midi_hz(f64::from(key));
-    let tone = |t: f64, times: f64| det_sin(TAU * hz * times * t);
     match name {
         "pluck" => Some(plucked(hz)),
-        "piano" => Some(struck(900, 0.3, |t| (tone(t, 1.0) + 0.4 * tone(t, 2.0) + 0.2 * tone(t, 3.0)) / 1.3)),
-        "bell" => Some(struck(1200, 0.4, |t| (tone(t, 1.0) + 0.5 * tone(t, 2.76)) / 1.2)),
-        "beep" => Some(struck(200, 0.4, |t| tone(t, 1.0))),
+        "piano" => Some(struck(900, 0.3, hz, &[(1.0, 0.77), (2.0, 0.31), (3.0, 0.15)])),
+        "bell" => Some(struck(1200, 0.4, hz, &[(1.0, 0.83), (2.76, 0.42)])),
+        "beep" => Some(struck(200, 0.4, hz, &[(1.0, 1.0)])),
         "drum" => drum("kick"),
         "click" => drum("rim"),
         "snare" | "hat" | "clap" => drum(name),
@@ -33,13 +32,29 @@ pub fn note(name: &str, key: i32) -> Option<Vec<i16>> {
     }
 }
 
-/// `ms` milliseconds of what `at` says for each moment, falling to a third in `secs`.
-fn struck(ms: u32, secs: f64, at: impl Fn(f64) -> f64) -> Vec<i16> {
-    let fall = |t: f64| det_exp2(-t / secs * std::f64::consts::LOG2_E);
-    let begin = |t: f64| (t / 0.003).min(1.0);
+/// `ms` milliseconds of tones, each so many times `hz` and so loud, falling to a third in `secs`. A tone and its fall
+/// are carried from one sample to the next, which is many times faster than a sine for each: a droid's panel waits.
+fn struck(ms: u32, secs: f64, hz: f64, tones: &[(f64, f64)]) -> Vec<i16> {
+    let rate = f64::from(SAMPLE_RATE);
+    // sin(n + 1) = 2 cos(1) sin(n) - sin(n - 1), in steps of the tone.
+    let mut waves: Vec<[f64; 3]> = tones
+        .iter()
+        .map(|(times, loud)| {
+            let step = TAU * hz * times / rate;
+            [2.0 * det_sin(step + TAU / 4.0), 0.0, -loud * det_sin(step)]
+        })
+        .collect();
+    let falls = det_exp2(-std::f64::consts::LOG2_E / (secs * rate));
+    let mut loud = LOUD;
     faded((0..ms * SAMPLE_RATE / 1000).map(|i| {
-        let t = f64::from(i) / f64::from(SAMPLE_RATE);
-        LOUD * begin(t) * fall(t) * at(t)
+        let mut all = 0.0;
+        for [turn, now, before] in &mut waves {
+            all += *now;
+            let next = *turn * *now - *before;
+            *before = std::mem::replace(now, next);
+        }
+        loud *= falls;
+        (f64::from(i) / (0.003 * rate)).min(1.0) * loud * all
     }))
 }
 
@@ -94,10 +109,12 @@ mod tests {
     }
 
     #[test]
-    fn a_string_is_in_tune() {
-        for (key, right) in [(40, 82.41), (57, 220.0), (69, 440.0)] {
-            let heard = hz(&note("pluck", key).unwrap(), right);
-            assert!((heard / right - 1.0).abs() < 0.01, "{key}: {heard} Hz");
+    fn strings_are_in_tune() {
+        for name in ["pluck", "piano"] {
+            for (key, right) in [(40, 82.41), (57, 220.0), (69, 440.0)] {
+                let heard = hz(&note(name, key).unwrap(), right);
+                assert!((heard / right - 1.0).abs() < 0.01, "{name} {key}: {heard} Hz");
+            }
         }
     }
 }

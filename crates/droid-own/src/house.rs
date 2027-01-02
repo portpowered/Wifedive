@@ -35,6 +35,8 @@ struct Known {
 }
 
 struct Command {
+    /// Until when it may be sent: a slow home gets nothing long after the click.
+    until: Duration,
     device: String,
     message: String,
     body: Value,
@@ -119,13 +121,14 @@ impl House {
 
     /// The script was told that this is sent. STOP may have come since.
     pub(crate) fn tell(&mut self, device: String, message: String, body: Value, now: Duration) {
-        let Some((_, left)) = self.commands.as_mut().filter(|(until, left)| now <= *until && *left > 0) else { return };
+        let Some((until, left)) = self.commands.as_mut().filter(|(until, left)| now <= *until && *left > 0) else { return };
         *left -= 1;
+        let until = *until;
         // Of several that say how it is to be, only the last is worth sending when the home is slower than the script.
         if !STEPS.contains(&message.as_str()) {
             self.to_tell.retain(|c| c.device != device || c.message != message);
         }
-        self.to_tell.push_back(Command { device, message, body });
+        self.to_tell.push_back(Command { until, device, message, body });
     }
 
     /// Takes what the home answered, and asks and tells it what is next. Answers with whether the script can see something new.
@@ -189,6 +192,15 @@ impl House {
             }
         }
         self.telling.retain(|(_, waiting)| waiting.is_some());
+        let before = self.to_tell.len();
+        self.to_tell.retain(|c| now <= c.until);
+        if self.to_tell.len() < before {
+            host.report.note(format!(
+                "{}: the devices answer too slowly. {} commands were not sent",
+                self.app,
+                before - self.to_tell.len()
+            ));
+        }
         while self.telling.len() < AT_ONCE {
             let busy: HashSet<&str> = self.telling.iter().map(|(c, _)| c.device.as_str()).collect();
             let Some(next) = self.to_tell.iter().position(|c| !busy.contains(c.device.as_str())) else { break };

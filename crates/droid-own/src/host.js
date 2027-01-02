@@ -3,12 +3,17 @@
 (io) => {
   const { parse, stringify } = JSON;
   const { freeze } = Object;
+  // Half of a sign of two parts, such as an emoji, is no text outside of a script.
+  const { toWellFormed } = String.prototype;
+  const str = (value) => toWellFormed.call(`${value}`);
+  // The clocks: a script has the time that it is given.
   delete globalThis.Date;
+  delete globalThis.performance;
   globalThis.host = freeze({
     now: () => io.now(),
     time: () => parse(io.time()),
     sound: (kind, note = 60, waitMs = 0) => {
-      if (!io.sound(`${kind}`, +note, +waitMs)) {
+      if (!io.sound(str(kind), +note, +waitMs)) {
         throw new Error(`host.sound: no sound ${kind}, or the note is not 24 to 96, or the wait not 0 to 600000`);
       }
     },
@@ -19,17 +24,17 @@
     },
     load: () => parse(io.load() ?? "null"),
     devices: () => parse(io.devices()),
-    read: (id) => parse(io.read(`${id}`)),
-    tell: (id, message, body = {}) => io.tell(`${id}`, `${message}`, stringify(body) ?? "null"),
-    ask: (question, options = {}) => io.ask(`${question}`, !!(options && options.picture)),
+    read: (id) => parse(io.read(str(id))),
+    tell: (id, message, body = {}) => io.tell(str(id), str(message), stringify(body) ?? "null"),
+    ask: (question, options = {}) => io.ask(str(question), !!(options && options.picture)),
   });
   const page = freeze({
     width: io.width,
     height: io.height,
-    rect: (x, y, w, h, color) => io.rect(+x, +y, +w, +h, `${color}`),
-    line: (x1, y1, x2, y2, color) => io.line(+x1, +y1, +x2, +y2, `${color}`),
-    text: (x, y, size, color, text) => io.text(+x, +y, +size, `${color}`, `${text}`),
-    button: (name, x, y, w, h, lit = false, label = name) => io.button(`${name}`, +x, +y, +w, +h, !!lit, `${label}`),
+    rect: (x, y, w, h, color) => io.rect(+x, +y, +w, +h, str(color)),
+    line: (x1, y1, x2, y2, color) => io.line(+x1, +y1, +x2, +y2, str(color)),
+    text: (x, y, size, color, text) => io.text(+x, +y, +size, str(color), str(text)),
+    button: (name, x, y, w, h, lit = false, label = name) => io.button(str(name), +x, +y, +w, +h, !!lit, str(label)),
   });
   return {
     begun: () => {

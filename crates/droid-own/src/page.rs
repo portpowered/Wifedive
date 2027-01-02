@@ -127,14 +127,16 @@ impl Page {
         self.parts.push(Part::Button { name: name.to_owned(), at, lit, label: label.to_owned() });
     }
 
-    /// Draws it on a panel of this size. Nothing of it is outside the page.
-    pub(crate) fn paint(&self, panel: Scale, canvas: &mut Canvas<'_>) -> Hits<String> {
+    /// Paints it for a panel of this size, in a picture of its own: what leaves that is not there.
+    pub(crate) fn painted(self, panel: Scale) -> Picture {
         let x = |v: u32| v * panel.width / PANEL.width;
         let y = |v: u32| v * panel.height / PANEL.height;
         // Rounded at both edges, so that what touches still does.
         let rect = |(l, t, w, h): Rect| (x(l), y(t), x(l + w) - x(l), y(t + h) - y(t));
+        let size = (x(WIDTH), y(HEIGHT));
+        let mut pixels = [0, 0, 0, 255].repeat(size.0 as usize * size.1 as usize);
+        let canvas = &mut Canvas::new(&mut pixels, size.0);
         let mut hits = Hits::new();
-        canvas.fill(rect((0, 0, WIDTH, HEIGHT)), [0, 0, 0, 255]);
         for part in &self.parts {
             match part {
                 Part::Rect(r, color) => canvas.fill(rect(*r), *color),
@@ -147,7 +149,23 @@ impl Page {
                 }
             }
         }
-        hits
+        Picture { size, pixels, hits, warnings: self.warnings }
+    }
+}
+
+/// A page as it comes onto the panel. It is painted once, by the script's thread, however often the panel is drawn.
+#[derive(Debug, Default)]
+pub(crate) struct Picture {
+    size: Point,
+    pixels: Vec<u8>,
+    hits: Hits<String>,
+    pub warnings: Vec<String>,
+}
+
+impl Picture {
+    pub(crate) fn show(&self, canvas: &mut Canvas<'_>) -> Hits<String> {
+        canvas.picture((0, 0, self.size.0, self.size.1), &self.pixels, self.size);
+        self.hits.clone()
     }
 }
 
@@ -162,19 +180,20 @@ mod tests {
         page.line([f64::NAN, -1e300, 1e300, f64::INFINITY], "#ffffff");
         page.text([600.0, 500.0, 2.0], "#ffffff", "much too long for what is left");
         page.text([10.0, 515.0, 3.0], "#ffffff", "low");
+        page.button("low", [0.0, 518.0, 670.0, 2.0], false, "LABEL");
+        page.text([0.0, 513.0, 1.0], "#ffffff", &"wide ".repeat(40));
         page.button("STOP", [600.0, 400.0, 900.0, 900.0], true, "STOP");
         for panel in [Scale { width: 1024, height: 576 }, Scale::default(), Scale { width: 640, height: 360 }] {
             let mut pixels = vec![7; panel.width as usize * panel.height as usize * 4];
-            let hits = page.paint(panel, &mut Canvas::new(&mut pixels, panel.width));
+            let hits = page.clone().painted(panel).show(&mut Canvas::new(&mut pixels, panel.width));
             let (right, bottom) = (WIDTH * panel.width / 1024, HEIGHT * panel.height / 576);
             for (i, pixel) in (0..).zip(pixels.as_chunks::<4>().0) {
                 let inside = i % panel.width < right && i / panel.width < bottom;
                 assert_eq!(*pixel == [7; 4], !inside, "{panel:?} at {},{}", i % panel.width, i / panel.width);
             }
-            let (x, y, w, h) = hits[0].0;
-            assert!(hits.len() == 1 && x + w <= right && y + h <= bottom);
+            assert!(hits.len() == 2 && hits.iter().all(|((x, y, w, h), _)| x + w <= right && y + h <= bottom));
         }
-        assert_eq!(page.warnings.len(), 5, "{:?}", page.warnings);
+        assert_eq!(page.warnings.len(), 8, "{:?}", page.warnings);
     }
 
     #[test]
