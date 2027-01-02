@@ -364,14 +364,19 @@ fn stop_holds_also_for_a_click_that_the_script_is_still_at() {
     let lamp = Device { id: "lamp".into(), name: "Lamp".into(), kind: "LIGHT".into(), takes: vec!["power/turn-on".into()] };
     home.devices.lock().unwrap().remove(0).send(Ok(vec![lamp])).unwrap();
     until(&mut bench, "the app shows", |b| b.names() == ["go"]);
-    bench.click("go");
-    // The script is called, and STOP comes before what it answered is taken.
-    bench.turn(true);
-    bench.input(Input::Stop);
     let deadline = Instant::now() + Duration::from_secs(20);
+    let mut turns = 0;
     while bench.app.changes().is_none() {
         assert!(Instant::now() < deadline);
+        // The script is called, and STOP comes before what it answered is taken. When it is still at something else, the
+        // click only waits and STOP forgets it: then it is clicked again.
+        if turns % 100 == 0 {
+            bench.click("go");
+            bench.turn(true);
+            bench.input(Input::Stop);
+        }
         bench.turn(true);
+        turns += 1;
     }
     bench.run_ms(1000);
     assert_eq!(home.told.lock().unwrap().len(), 0);
