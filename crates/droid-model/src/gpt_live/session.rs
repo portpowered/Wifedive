@@ -112,7 +112,7 @@ pub(super) struct Session {
     /// When the model hung up.
     hung_up_at: Option<Instant>,
     /// Calls of functions that don't exist, already answered.
-    answered: HashSet<String>,
+    answered: portos_inference::CallLedger,
 }
 
 fn ended(why: EndKind, reason: &str) -> Ended {
@@ -162,7 +162,7 @@ impl Session {
             voice_at: None,
             spoke_at: None,
             hung_up_at: None,
-            answered: HashSet::new(),
+            answered: portos_inference::CallLedger::default(),
         }
     }
 
@@ -376,7 +376,7 @@ impl Session {
             }
             // The model would speak again if it went on after it has hung up.
             ServerEvent::Unknown { call_id } => {
-                if self.hung_up_at.is_none() && self.answered.insert(call_id.clone()) {
+                if self.hung_up_at.is_none() && self.answered.reserve(&call_id) {
                     tracing::warn!("the model called a function that doesn't exist");
                     let texts = self.events.no_such_function(&call_id);
                     if let Err(e) = self.send(texts.into()) {

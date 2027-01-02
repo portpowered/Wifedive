@@ -10,6 +10,9 @@ repository = "https://github.com/portpowered/portos-wifedive"
 rust-version = "1.100"
 
 [workspace.dependencies]
+# Keep all portos-rs packages on one revision, including Codex in portos-agent.
+portos-inference = { git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a", features = ["live"] }
+portos-grok = { git = "https://github.com/portpowered/portos-rs", rev = "f17a3fff2e965d798e655680eebca1c865d7541a" }
 portos-voice = { path = "crates/portos-voice" }
 portos-jsonrpc = { path = "crates/portos-jsonrpc" }
 portos-domain = { path = "crates/portos-domain" }

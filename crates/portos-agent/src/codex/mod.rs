@@ -386,7 +386,16 @@ impl CodexBrain {
         let (cmds, cmds_rx) = mpsc::channel(16);
         let (cancel, _) = watch::channel(0);
         let (answers, answers_rx) = mpsc::unbounded_channel();
-        let tools = Tools { usage: None, camera, gestures, surfaces, hang_up, answers, generation: 0 };
+        let tools = Tools {
+            calls: portos_inference::CallLedger::default(),
+            usage: None,
+            camera,
+            gestures,
+            surfaces,
+            hang_up,
+            answers,
+            generation: 0,
+        };
         let owner = Owner::new(launch, child, io, forward, tools, cancel.clone());
         let child = Arc::clone(&owner.child);
         tokio::spawn(owner.run(cmds_rx, answers_rx));
@@ -538,6 +547,7 @@ impl CodexBrain {
 /// The droid's client-side tools, and where their answers go: the IO's
 /// owner writes them, to the Codex that asked (its `generation`).
 struct Tools {
+    calls: portos_inference::CallLedger,
     usage: Option<usage::Usage>,
     camera: Option<Camera>,
     gestures: Option<Gestures>,

@@ -56,7 +56,7 @@ impl InputSink for Boxed {
 
 impl Model for SkydiveModel {
     fn runtime(&self) -> &'static str {
-        "SKYDIVE"
+        portos_inference::runtime::SKYDIVE.id
     }
 
     fn start(&self, setup: CallSetup) -> Result<Box<dyn ModelCall>, ModelError> {

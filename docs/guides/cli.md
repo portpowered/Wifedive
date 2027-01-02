@@ -25,6 +25,10 @@ When it starts, it makes sure Port OS is running the way the service would: it s
 
 The Windows MSI and archive include the Wifedive release. On first startup, the tray installs it and creates the `wifedive` instance. This is when it can select the Wifedive voice for a droid whose voice has never been chosen. Setup preserves `direct_speech`, `direct_screen` and `codex_service_tier`. Wifedive handles its own voice and screen sharing, so those settings have no effect on a Wifedive call. Resetting the voice with `portos agent settings set voice=` counts as a choice. If the droid needs credentials, its Codex setup step shows a device code. Use the ChatGPT account that has Skydive access. If you cancel or the code expires, select **Check again** for a new code. Setup never copies credentials.
 
+The droid refuses a repeated Codex client tool request with the same thread, turn and call IDs.
+It remembers up to 4,096 requests per thread. At that limit it refuses further client tools until a new thread starts.
+If a tool result is lost, check what happened before asking the droid to act again.
+
 Ending a [direct GPT-Live call](agent-avatar.md) clears pending speech and retires its Codex thread. A lost reply to a direct request is [`OUTCOME_UNKNOWN`](../reference/errors.md#codex_lost) (exit 6). The droid keeps the `CODEX_LOST` warning visible across a Codex restart. Check whether the agent acted before repeating the request. On Windows, a new observation with different JPEG dimensions makes the old coordinates stale ([`STALE_OBSERVATION`](../reference/errors.md#stale_observation), exit 7). Observe again before sending input.
 
 On upgrade, the tray moves a bundled instance to the package's new plugin version and keeps its settings. For an older install without a bundle receipt, it verifies the installed files against the release history embedded in the CLI. Development pins stay as set. A changed Wifedive bundle needs a new version. The tray waits for the pinned version to be `ready` and applies it on retry if the old version is still running. It shows a [setup error](../reference/errors.md#wifedive_setup_failed) if provisioning or apply fails.

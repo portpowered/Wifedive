@@ -1159,13 +1159,13 @@ dependencies = [
 name = "droid-model"
 version = "0.9.0"
 dependencies = [
+ "portos-inference",
  "portos-testkit",
  "portos-voice",
  "serde_json",
  "skydive",
  "skydive-rtc",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -1210,6 +1210,7 @@ dependencies = [
  "opus",
  "portos-cloud",
  "portos-config",
+ "portos-inference",
  "portos-jsonrpc 0.9.0",
  "portos-testkit",
  "portos-voice",
@@ -3335,6 +3336,7 @@ dependencies = [
  "getrandom 0.4.3",
  "portos-codex",
  "portos-domain",
+ "portos-inference",
  "portos-jsonrpc 0.1.0",
  "portos-jsonrpc 0.9.0",
  "portos-local-mcp",
@@ -3382,7 +3384,7 @@ dependencies = [
 [[package]]
 name = "portos-codex"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=2595a60657ac3796358b6de67aada931abb9e00c#2595a60657ac3796358b6de67aada931abb9e00c"
+source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
 dependencies = [
  "portos-jsonrpc 0.1.0",
  "portos-types",
@@ -3441,6 +3443,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "portos-grok"
+version = "0.1.0"
+source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "portos-inference",
+ "portos-types",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "uuid",
+]
+
+[[package]]
+name = "portos-inference"
+version = "0.1.0"
+source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "portos-ipc-security"
 version = "0.9.0"
 dependencies = [
@@ -3451,7 +3484,7 @@ dependencies = [
 [[package]]
 name = "portos-jsonrpc"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=2595a60657ac3796358b6de67aada931abb9e00c#2595a60657ac3796358b6de67aada931abb9e00c"
+source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
 dependencies = [
  "serde",
  "serde_json",
@@ -3763,7 +3796,7 @@ dependencies = [
 [[package]]
 name = "portos-types"
 version = "0.1.0"
-source = "git+https://github.com/portpowered/portos-rs?rev=2595a60657ac3796358b6de67aada931abb9e00c#2595a60657ac3796358b6de67aada931abb9e00c"
+source = "git+https://github.com/portpowered/portos-rs?rev=f17a3fff2e965d798e655680eebca1c865d7541a#f17a3fff2e965d798e655680eebca1c865d7541a"
 dependencies = [
  "schemars",
  "serde",
@@ -3774,18 +3807,9 @@ dependencies = [
 name = "portos-voice"
 version = "0.9.0"
 dependencies = [
- "base64 0.22.1",
- "futures-util",
- "reqwest",
- "rustls",
- "rustls-native-certs",
- "serde",
+ "portos-grok",
  "serde_json",
- "tempfile",
- "thiserror 2.0.21",
  "tokio",
- "tokio-tungstenite",
- "uuid",
 ]
 
 [[package]]
